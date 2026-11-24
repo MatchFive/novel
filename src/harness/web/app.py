@@ -308,7 +308,11 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
             return JSONResponse(status_code=400, content={
                 "error": f"name 不一致：路径名为 {name!r}，卡内 name 为 {card_name!r}——请对齐后再落卡"})
         sess = _session(project_id)
-        path = save_character_card(store, sess.events, body)
+        try:
+            path = save_character_card(store, sess.events, body)
+        except ValueError as exc:
+            # T4：store 层 validate_character_name 拒收路径不安全名——映射 400 而非 500
+            return JSONResponse(status_code=400, content={"error": str(exc)})
         started: list[int] = []
         comp = sess.components()
         if comp is not None:

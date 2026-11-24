@@ -382,8 +382,11 @@ async def plan_chapters(store: ProjectStore, llm: OpenAICompatClient, prompts: P
             text=f"plan_chapters 失败（配置）：default_provider={settings.default_provider!r}"
                  f" 未配置（providers：{known}）", usage=None)
 
-    # 全书 seq：max(现有)+1 递增（无章节从 1 起）
-    next_seq = max((c.seq for c in chapters), default=0) + 1
+    # 全书 seq：max(现有)+1 递增（无章节从 1 起）。T2：盘上坏章（front-matter 坏、
+    # 不在 chapters 列表里）占用的 seq 也不得复用——复用时 write_chapter 会把同前缀
+    # 的坏章原文连带删除，故取「好章 seq」与「盘上文件名前缀 max」的较大者。
+    next_seq = max(store.max_chapter_seq(),
+                   max((c.seq for c in chapters), default=0)) + 1
     total_usage: CompletionUsage | None = None
     lines: list[str] = []
     units_by_seq: dict[int, list[dict]] = {}   # beats 变量组装用：章 seq → 所辖 slim 段

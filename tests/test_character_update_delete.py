@@ -283,3 +283,65 @@ def test_fallback_sigs_registered(tmp_path):
     assert "update_character" in reg.names and "delete_character" in reg.names
     assert not reg.is_read_only("update_character")
     assert not reg.is_read_only("delete_character")
+
+
+# ------------------------------------------------------------------ T4/D6：路径安全与改名覆盖（2026-11-24 缺陷复审）
+
+def test_store_character_name_path_safety(tmp_path):
+    """T4：角色名零消毒直入文件路径——分隔符/父目录/盘符/前导点一律 ValueError。"""
+    store = _store(tmp_path)
+    for bad in ("../x", "..\\x", "a/b", "a\\b", "a:b", ".hidden", " x", "x "):
+        with pytest.raises(ValueError):
+            store.upsert_character({"name": bad})
+        with pytest.raises(ValueError):
+            store.read_character(bad)
+        with pytest.raises(ValueError):
+            store.delete_character(bad)
+
+
+def test_store_rename_character_refuses_existing(tmp_path):
+    """D6：rename 目标已存在 → FileExistsError，两卡均不动（原实现静默覆盖既有卡）。"""
+    store = _store(tmp_path)
+    _seed_card(store, name="甲", profile={"personality": "甲的性格"})
+    _seed_card(store, name="乙", profile={"personality": "乙的性格"})
+    with pytest.raises(FileExistsError):
+        store.rename_character("甲", "乙")
+    assert store.read_character("甲")["profile"]["personality"] == "甲的性格"
+    assert store.read_character("乙")["profile"]["personality"] == "乙的性格"
+
+
+async def test_update_character_new_name_traversal_rejected(tmp_path):
+    """T4：new_name 含路径穿越 → 失败（参数）；项目外不写文件、原卡不动。"""
+    store = _store(tmp_path)
+    _seed_card(store)
+    res = await update_character(store, None, None, None,
+                                 {"name": "甲", "new_name": "../逃逸"})
+    assert "失败（参数）" in res.text
+    assert not (store.root.parent / "逃逸.md").exists()
+    assert store.read_character("甲")["name"] == "甲"
+
+
+async def test_update_character_rename_to_existing_rejected(tmp_path):
+    """D6：改名目标已存在 → 失败（参数）如实报；两卡不动、关系端点不改写。"""
+    store = _store(tmp_path)
+    _seed_card(store, name="甲")
+    _seed_card(store, name="乙")
+    store.write_relations([{"from": "甲", "to": "乙", "relation": "敌对",
+                            "description": ""}])
+    res = await update_character(store, None, None, None,
+                                 {"name": "甲", "new_name": "乙"})
+    assert "失败（参数）" in res.text and "已存在" in res.text
+    assert store.read_character("甲")["name"] == "甲"
+    assert store.read_character("乙")["name"] == "乙"
+    assert store.read_relations()[0]["from"] == "甲"     # 端点未被改写
+
+
+async def test_delete_character_traversal_rejected(tmp_path):
+    """T4：delete name 含路径穿越 → 失败（参数），项目外文件原样不动。"""
+    store = _store(tmp_path)
+    outside = store.root.parent / "别的项目README.md"
+    outside.write_text("别动我", encoding="utf-8")
+    res = await delete_character(store, None, None, None,
+                                 {"name": "../别的项目README"})
+    assert "失败（参数）" in res.text
+    assert outside.read_text(encoding="utf-8") == "别动我"

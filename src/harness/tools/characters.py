@@ -53,7 +53,7 @@ from harness.prompts.loader import PromptLoader
 from harness.run.approval import ApprovalCancelled, ApprovalUI, ask_ui_async
 from harness.run.events import EventLog
 from harness.store.frontmatter import FileFormatError
-from harness.store.project import ProjectStore
+from harness.store.project import ProjectStore, validate_character_name
 from harness.text import as_text
 from harness.tools.base import ToolResult, _run_sync
 from harness.tools.registry import ToolRegistry
@@ -181,6 +181,8 @@ async def update_character(store: ProjectStore, llm, prompts, settings,
         meta = store.read_character(name)
     except FileNotFoundError:
         return ToolResult(text=f"update_character 失败（参数）：没有角色卡「{name}」", usage=None)
+    except ValueError as exc:   # T4：名字路径不安全（store 层 validate_character_name）
+        return ToolResult(text=f"update_character 失败（参数）：{exc}", usage=None)
     if args.get("delete"):
         return await _delete_cards(store, llm, prompts, settings, [name],
                                    action="update_character")
@@ -189,6 +191,11 @@ async def update_character(store: ProjectStore, llm, prompts, settings,
     changes: list[str] = []
 
     new_name = str(args.get("new_name") or "").strip()
+    if new_name:
+        try:
+            validate_character_name(new_name)
+        except ValueError as exc:   # T4：new_name 直入文件路径，先消毒再动手
+            return ToolResult(text=f"update_character 失败（参数）：{exc}", usage=None)
     role_type = str(args.get("role_type") or "").strip()
     if role_type and role_type not in ROLE_GUIDES:
         return ToolResult(
@@ -239,7 +246,12 @@ async def update_character(store: ProjectStore, llm, prompts, settings,
     renamed = bool(new_name and new_name != name)
     target = new_name if renamed else name
     if renamed:
-        store.rename_character(name, new_name)
+        try:
+            store.rename_character(name, new_name)
+        except FileExistsError:   # D6：目标已存在——覆盖会丢既有卡，如实拒绝
+            return ToolResult(
+                text=f"update_character 失败（参数）：角色卡「{new_name}」已存在——"
+                     "改名会覆盖既有卡，先处理既有卡或换个名字", usage=None)
         meta["name"] = new_name
         changes.append("new_name")
     store.upsert_character(meta)
@@ -286,6 +298,11 @@ async def delete_character(store: ProjectStore, llm, prompts, settings,
     if not names:
         return ToolResult(text="delete_character 失败（参数）：name / names / all 至少给一项",
                           usage=None)
+    for n in names:   # T4：名字直入文件路径，先消毒再动手
+        try:
+            validate_character_name(n)
+        except ValueError as exc:
+            return ToolResult(text=f"delete_character 失败（参数）：{exc}", usage=None)
     return await _delete_cards(store, llm, prompts, settings, names,
                                action="delete_character")
 

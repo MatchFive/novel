@@ -35,6 +35,22 @@ _STATUS = re.compile(r"^-\s*状态\s*[：:]\s*(.*)$")
 _KV = re.compile(r"^([^\s：:][^：:]{0,40}?)[：:]\s*(.*)$")
 _PLOT_HEAD = re.compile(r"^###\s+(\d+)\s*[.、]\s*(.*)$")
 _VOL_NAME = re.compile(r"^vol-(\d+)\.md$")
+# 角色名路径安全（T4）：名字零消毒直入文件路径就是 agent 可达的越界写/删——
+# 分隔符/父目录/Windows 保留字符/前导点一律拒绝。
+_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|]|\.\.')
+
+
+def validate_character_name(name: str) -> str:
+    """角色名路径安全校验：合法 → 原样返回；非法 → ValueError（fail loud）。
+
+    工具层应尽早调用并把 ValueError 译成「失败（参数）」观测；store 层
+    ``_character_file`` 是最后防线（web 路由等直调 store 的入口同样被兜住）。
+    """
+    text = str(name or "")
+    if (not text.strip() or text != text.strip() or text.startswith(".")
+            or _UNSAFE_NAME.search(text)):
+        raise ValueError(f"非法角色名（路径安全）：{name!r}")
+    return text
 
 
 @dataclass
@@ -105,6 +121,21 @@ class ProjectStore:
         """
         files = self._chapter_files(seq)
         return files[0] if files else None
+
+    def max_chapter_seq(self) -> int:
+        """盘上最大章号（**含坏章**——按文件名前缀取，不解析 front-matter）。
+
+        拆章 next_seq 必须用它而非只数好章：坏章占用的 seq 被复用时，
+        ``write_chapter`` 会把同前缀的坏章原文连带删除（T2，物理丢失）。
+        """
+        chapters = self.root / "chapters"
+        best = 0
+        if chapters.is_dir():
+            for p in chapters.iterdir():
+                m = _CHAPTER_NAME.match(p.name)
+                if m and p.is_file():
+                    best = max(best, int(m.group(1)))
+        return best
 
     def read_chapter(self, seq: int) -> ChapterDoc:
         """读某章（按**文件名前缀** ``{seq:04d}-*.md`` 找文件）。
@@ -290,7 +321,7 @@ class ProjectStore:
     # ---------------------------------------------------------------- 角色
 
     def _character_file(self, name: str) -> Path:
-        return self.root / "characters" / f"{name}.md"
+        return self.root / "characters" / f"{validate_character_name(name)}.md"
 
     def read_character(self, name: str) -> dict:
         """返回角色卡 front-matter dict（P0 最小语义；P4 角色卡深化时再扩展）。"""
@@ -314,6 +345,11 @@ class ProjectStore:
         old_path = self._character_file(old)
         new_path = self._character_file(new)
         with self._hold(old_path, new_path):
+            # D6：目标已存在 → 响亮拒绝（原实现静默覆盖既有卡 + 级联改写关系端点，
+            # 人设全丢）；口径同 rename_chapter_seq 的冲突 raise。
+            if new_path.exists():
+                raise FileExistsError(
+                    f"角色卡「{new}」已存在——改名会覆盖既有卡，拒绝执行")
             meta, body = split_file(old_path)
             meta["name"] = new
             self._write(new_path, render_document(meta, body))

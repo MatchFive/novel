@@ -568,3 +568,29 @@ async def test_registry_handler_refuses_inside_running_loop(store, make_llm):
                            prompts=PromptLoader(home_dir=store.root), settings=make_settings())
     with pytest.raises(RuntimeError, match="await"):
         reg.execute("plan_chapters", {"plot_id": "1-2"}, allowed=frozenset({"plan_chapters"}))
+
+
+async def test_plan_chapters_never_reuses_broken_chapter_seq(store, make_llm):
+    """T2：坏章（front-matter 坏）占用的 seq 不得被 next_seq 复用——复用时
+    write_chapter 会把同前缀的坏章原文连带删除（物理丢失）。next_seq 按盘上
+    文件名前缀取 max（含坏章），不是只数好章。"""
+    chapters_dir = store.root / "chapters"
+    chapters_dir.mkdir(parents=True, exist_ok=True)
+    broken = chapters_dir / "0001-坏章.md"
+    broken_text = "---\nseq: [坏掉的 YAML\n---\n坏章原文"
+    broken.write_text(broken_text, encoding="utf-8")
+
+    def units_fn(prompt):
+        return units_payload(UNITS_4)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "新章", "新章目标")])
+
+    llm, _calls = make_llm(make_router(units_fn, headers_fn))
+    collector = Collector()
+    result = await run_tool(store, llm, collector,
+                            {"plot_id": "1-2", "target_words": 4000})
+    assert "拆章完成" in result.text
+    assert broken.read_text(encoding="utf-8") == broken_text   # 坏章原文不动
+    doc = store.read_chapter(2)            # 新章拿 seq=2（坏章占着 1）
+    assert doc.meta["plot_id"] == "1-2"

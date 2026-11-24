@@ -286,3 +286,21 @@ def test_put_endpoint_without_provider(client, monkeypatch):
                            "reextract_started": []}
     assert (root / "characters" / "苏晚.md").exists()
     assert not called.wait(timeout=1)
+
+
+def test_put_endpoint_unsafe_name_400(client):
+    """T4：PUT 名含路径不安全字符（前导点/分隔符/盘符）→ 400（不落盘、不越界写）。
+
+    store 层 ``validate_character_name`` 抛 ValueError，路由映射 400——不映射就是 500。
+    """
+    resp = client.post("/api/projects", json={"title": "路径安全"})
+    assert resp.status_code == 200
+    pid = resp.json()["id"]
+    root = client.app.state.settings.library_root / pid
+
+    card = _card()
+    card["name"] = ".hidden"
+    resp = client.put(f"/api/project/{pid}/characters/.hidden", json=card)
+
+    assert resp.status_code == 400
+    assert not (root / "characters" / ".hidden.md").exists()
