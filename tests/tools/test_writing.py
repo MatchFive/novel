@@ -1375,3 +1375,14 @@ async def test_over_cap_chapter_uncompressible_not_done(store, make_llm):
     assert "未成功（字数超标）" in result.text
     _assert_no_transient_markers(result.text)
     assert doc.meta["status"] == "writing"             # 不置 done：下次 run 重做
+
+
+def test_deaify_call_passes_length_cap():
+    """N2 接线钉：writing.py 的 deaify 调用点必须传 ``max_words=length_cap(target)``——
+    去味采纳的硬顶判据依赖该参数，漏传则 N2 修复在管线里静默失效。"""
+    import inspect
+
+    from harness.tools import writing
+
+    src = inspect.getsource(writing)
+    assert "max_words=length_cap(target)" in src

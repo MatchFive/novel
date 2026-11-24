@@ -823,6 +823,33 @@ def test_world_bootstrap_no_headings_single_overview_entry(store, make_llm):
     assert entries[0]["summary"] == content
 
 
+def test_world_bootstrap_entry_body_headings_demoted(store, make_llm):
+    """N4：折算条目体内残留 `# ` 标题行 → 落盘前降级全角 ＃。
+
+    store 解析把**任何**标题行当块终止符：条目体里留半角标题行 → 下一次
+    read_world 该条目内容被截断、尾部沦为游离行（数据丢失）。首个 `# ` 标题行
+    按 docstring 口径作条目名（不再只看首非空行），其余标题行降级保留。
+    （提议只含 `# ` 一级标题才走兜底折算——有 `## ` 小节时走小节折算路径。）
+    """
+    content = ("这是一个剑与魔法的世界。\n\n# 力量体系\n\n灵气九品，一品一重天。\n\n"
+               "# 地理\n\n九州大地。")
+    edits = json.dumps([{"path": "world.md", "content": content}], ensure_ascii=False)
+    llm, _ = make_llm([edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    obs = reg.execute("edit_by_command", {"instruction": "建立世界观"},
+                      allowed=frozenset({"edit_by_command"}))
+    assert "已应用 1 个文件" in obs
+    entries = store.read_world()
+    assert len(entries) == 1
+    assert entries[0]["title"] == "力量体系"       # 首个 # 标题作条目名
+    whole = entries[0]["summary"] + "\n" + entries[0]["content"]
+    assert "这是一个剑与魔法的世界。" in whole       # 标题前的散文不丢
+    assert "灵气九品，一品一重天。" in whole         # 标题后的正文不丢
+    assert "九州大地。" in whole                     # 残留 # 小节的正文不丢
+    assert "＃ 地理" in whole                        # 残留标题行已降级为全角
+
+
 def test_world_zero_parse_with_existing_entries_still_skipped(store, make_llm):
     """B6 护档语义不变：world.md **已有条目**时零解析提议 = 格式坏了 → 维持跳过，
     既有条目一字不动。"""

@@ -167,12 +167,26 @@ def _world_is_empty(store: ProjectStore) -> bool:
     return not any(b[0] == "entry" for b in blocks)
 
 
+def _demote_heading(line: str) -> str:
+    """条目体内残留的 markdown 标题行降级为全角 ＃（N4）。
+
+    store 解析（`_parse_world`）把**任何**标题行当块终止符：条目体里留半角标题行，
+    落盘后下一次 read_world 该条目内容被截断、尾部沦为游离行（数据丢失）。
+    """
+    m = re.match(r"^(#+)(\s.*)$", line)
+    if m:
+        return "＃" * len(m.group(1)) + m.group(2)
+    return line
+
+
 def _world_bootstrap_entries(content: str) -> list[dict]:
     """空档首建折算（B6）：零 `###` 条目的提议 → 条目列表（可能为空=没什么可写）。
 
     - 有 `##` 小节 → 每小节一个条目（标题=小节名，category=未分类；summary/content
       分段复用 `_parse_world_entry` 同口径）；空小节（无摘要无正文）丢弃；
-    - 全无标题 → 单条「世界观总纲」（首个 `# ` 标题行作条目名并从正文剔除）。
+    - 全无标题 → 单条「世界观总纲」（首个 `# ` 标题行作条目名并从正文剔除）；
+    - N4：折算条目体内残留的标题行一律降级全角 ＃（`_demote_heading`）——否则
+      落盘后下一次解析自我截断（标题行=块终止符），条目内容丢失、尾部沦为游离行。
     """
     _prefix, blocks = ProjectStore._parse_world(content)
     entries: list[dict] = []
@@ -185,14 +199,14 @@ def _world_bootstrap_entries(content: str) -> list[dict]:
     if entries:
         return entries
     lines = content.split("\n")
-    title, body = "世界观总纲", lines
-    for i, ln in enumerate(lines):
-        if not ln.strip():
-            continue
+    title, body = "世界观总纲", list(lines)
+    # 首个 `# ` 标题行作条目名（docstring 口径：不限于首非空行）并从正文剔除
+    for i, ln in enumerate(body):
         if ln.startswith("# "):
             title = ln[2:].strip() or title
-            body = lines[:i] + lines[i + 1:]
-        break
+            del body[i]
+            break
+    body = [_demote_heading(ln) for ln in body]
     entry = ProjectStore._parse_world_entry("未分类", title, [f"### {title}"] + body)
     return [entry] if (entry["summary"] or entry["content"]) else []
 

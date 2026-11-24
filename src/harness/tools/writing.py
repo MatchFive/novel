@@ -639,7 +639,8 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
                          if i.get("type") == "ai_flavor"]
         deaified = await revise_mod.deaify_if_needed(
             store=store, llm=llm, prompts=prompts, emit=emit, doc=doc, report=report,
-            flavor_quotes=flavor_quotes, meter=meter)
+            flavor_quotes=flavor_quotes, meter=meter,
+            max_words=length_cap(target))   # N2：去味采纳不得把正文吹过章长硬顶
         if deaified:
             body = doc.body                    # M-7：deaify 原地改写——末行/返回值用新正文
             words = count_words(body)          # 去味后字数（meta 与逐章行同口径刷新）

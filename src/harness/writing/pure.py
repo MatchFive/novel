@@ -35,6 +35,7 @@ __all__ = [
     "apply_spans",
     "beat_index_at",
     "beat_word_budgets",
+    "ends_sentence",
     "is_keep_whole",
     "length_cap",
     "locate_for_target",
@@ -369,6 +370,21 @@ def is_keep_whole(new: str, old: str) -> bool:
     明显更短大概率是 max_tokens 截断的残稿——保留旧稿。
     """
     return len(new) >= len(old) * KEEP_WHOLE_FACTOR
+
+
+# 句末标点（判定前会先剥掉收尾引号/括号）
+_SENTENCE_END_CHARS = "。！？!?…"
+_CLOSING_CHARS = "\"'”’」』）)]》"
+
+
+def ends_sentence(text: str) -> bool:
+    """正文以句末标点收尾（允许标点后跟收尾引号/括号）——N3 截断残稿识别。
+
+    非空截断流按成功上交（client 只对空聚合抛 starved），压缩档单靠 floor 会把
+    半句话的残稿采纳成定稿；句末标点与 floor 组成双判据。
+    """
+    t = (text or "").rstrip().rstrip(_CLOSING_CHARS).rstrip()
+    return bool(t) and t[-1] in _SENTENCE_END_CHARS
 
 
 # 写作链 7 个 LLM 调用的路由表（附录 B.4/B.7 钉死，seed 键名同 prompts.json）：

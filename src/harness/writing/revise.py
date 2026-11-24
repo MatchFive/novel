@@ -57,6 +57,7 @@ from harness.writing.pure import (
     WRITING_ROUTING,
     apply_replace_issues,
     beat_index_at,
+    ends_sentence,
     is_keep_whole,
     length_cap,
     locate_for_target,
@@ -286,9 +287,11 @@ async def _revise_whole(*, provider, llm, prompts, doc, materials,
     if new and text:
         if any(str(i.get("type")) == "length_over" for i in issues):
             floor = int(target_words * LENGTH_SHORT_FACTOR)
-            if len(new) < floor:
-                log.warning("压缩稿过度（%d 字 < 目标下限 %d 字），保留原稿",
-                            len(new), floor)
+            # N3：floor 之外补句末标点判据——非空截断流按成功上交（client 只对空聚合
+            # 抛 starved），残稿 ≥floor 也不能采纳（半句话的章不能成定稿）。
+            if len(new) < floor or not ends_sentence(new):
+                log.warning("压缩稿不可用（%d 字，floor %d，句末收尾=%s），保留原稿",
+                            len(new), floor, ends_sentence(new))
                 new = text
         elif not is_keep_whole(new, text):
             log.warning("修正稿疑似被截断（%d 字 < 原稿 %d 字的 70%%），保留原稿",
@@ -341,6 +344,15 @@ async def _revise_round(*, provider, llm, prompts, emit, doc, materials,
     fixed, spans2, remaining = apply_replace_issues(body, spans, blocking)
     if not remaining:
         return fixed, spans2
+    # N1（2026-11-24 缺陷复审）：remaining 含 length_over 时**整章压缩优先**——按拍重写
+    # early return 会把压缩挤出本轮（复审后计数不降、正文未变短 → 收敛守卫判停），
+    # MAX_REVISE 轮可全耗在按拍上、_revise_whole 永不可达 → ⑦ 终检 over_length 判死。
+    # 压缩是整章行为（按拍重写减不了总量），其余意见随整章重写一并送修。
+    if any(str(i.get("type")) == "length_over" for i in remaining):
+        return await _revise_whole(provider=provider, llm=llm, prompts=prompts,
+                                   doc=doc, materials=materials, text=fixed,
+                                   issues=remaining, target_words=target_words,
+                                   meter=meter)
     if spans2:
         scoped = await _revise_by_beat(
             provider=provider, llm=llm, prompts=prompts, emit=emit, doc=doc,
@@ -466,7 +478,8 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
                            prompts: PromptLoader, emit, doc: ChapterDoc,
                            report: FlavorReport,
                            flavor_quotes: list[str] | None = None,
-                           meter: UsageMeter | None = None) -> bool:
+                           meter: UsageMeter | None = None,
+                           max_words: int | None = None) -> bool:
     """去 AI 味两阶段收口（seed `_deaify` 1253-1345）：原地改 doc.body，返回是否改写。
 
     **触发 = report.serious（确定性超标且有可改写命中）**或**审核判出 ai_flavor**
@@ -486,6 +499,10 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
 
     ``meter`` 可选（P5 usage 入账）：两阶段的 LLM 子调用 usage 记进计量器；None=
     不记账，行为与从前逐字相同。
+
+    ``max_words`` 可选（N2，writing.py 传 ``length_cap(target)``）：去味采纳的章长
+    硬顶判据——定点/兜底改写若把正文吹过硬顶则拒收保留上一版（否则 ⑦ 终检
+    over_length 判死，写作+压缩+去味全白烧）；None=不判（独立调用兼容旧行为）。
     """
     draft = doc.body or ""
     if not draft.strip():
@@ -533,6 +550,10 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         spliced = _splice_edits(best_text, tuples)
         if spliced == best_text:
             break  # 全被回滚/跳过 = 零落地，交给兜底
+        if max_words is not None and count_words(spliced) > max_words:
+            log.info("定点去味第 %d 轮会把正文吹过章长硬顶（%d > %d 字），保留上一版",
+                     round_no + 1, count_words(spliced), max_words)
+            break
         after = detect(spliced)
         if after.score > best_score:
             log.info("定点去味第 %d 轮分数变差（%.1f → %.1f），保留上一版",
@@ -562,6 +583,10 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         elif not is_keep_whole(text, best_text):
             log.warning("整章去味稿疑似被截断（%d 字 < 上一版 %d 字的 70%%），保留上一版",
                         len(text), len(best_text))
+        elif max_words is not None and count_words(text) > max_words:
+            # N2：分数更优也不能把正文吹过章长硬顶——否则 ⑦ 终检 over_length 判死
+            log.warning("整章去味稿超章长硬顶（%d > %d 字），保留上一版",
+                        count_words(text), max_words)
         else:
             new_score = detect(text).score   # 一次求值复用（判劣化与采纳同一份）
             if new_score > best_score:

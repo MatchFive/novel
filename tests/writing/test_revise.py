@@ -249,6 +249,60 @@ async def test_revise_round_llm_failure_keeps_original(store, make_llm):
     assert re_blocking == blocking                   # 台账如实
 
 
+async def test_length_over_prioritizes_whole_compression(store, make_llm):
+    """N1：blocking 同时含可定位 logic 意见与 length_over → **整章压缩优先**。
+
+    按拍重写 early return 会把压缩挤出本轮（复审后计数不降、正文未变短 → 收敛守卫
+    判停），MAX_REVISE 轮可全耗在按拍上、``_revise_whole`` 永不可达 → ⑦ 终检
+    over_length 判死。压缩是整章行为（按拍减不了总量），length_over 在 remaining
+    里即直走整章，其余意见随整章重写一并处理。
+    """
+    compressed = "甲过山道，乙生火，二人会合。" * 10   # 140 字：floor 127 ≤ 140 ≤ cap 240
+    over = {"type": "length_over", "issue": "字数超硬顶", "suggestion": "整章压缩"}
+
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream"):
+            assert "【待修正正文】" in prompt       # 整章压缩锚点；按拍锚点出现即败
+            return {"chunks": [compressed]}
+        if "【待审正文】" in prompt:
+            return review_json([])
+        raise AssertionError(f"路由不到：{prompt[:60]}…")
+
+    llm, calls = make_llm(router)
+    new_body, _spans, count, re_blocking, _ = await run_revise(
+        store, llm, blocking=[rw_issue("甲沿着山道"), over])
+    assert new_body == compressed
+    assert count == 1 and re_blocking == []
+    assert sum(1 for b in calls if b.get("stream")) == 1   # 只整章压缩一次，无按拍
+
+
+async def test_length_over_compression_rejects_truncated_draft(store, make_llm):
+    """N3：压缩稿非空但**被截断**（结尾不是句末标点）→ 拒收保留原稿。
+
+    client 只对**空**聚合抛 starved（llm/client.py:308-313），非空截断流按成功上交；
+    单看 ≥floor 会把半句话的残稿采纳成定稿。压缩档判据 = floor + 句末标点双判据。
+    """
+    truncated = "甲过山道，乙生火，二人会" * 11 + "甲过"   # 134 字 ≥ floor 127，结尾拦腰
+    over = {"type": "length_over", "issue": "字数超硬顶", "suggestion": "整章压缩"}
+
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream"):
+            assert "【待修正正文】" in prompt
+            return {"chunks": [truncated]}
+        if "【待审正文】" in prompt:
+            return review_json([over])           # 复审仍超顶（原稿没压下去）
+        raise AssertionError(f"路由不到：{prompt[:60]}…")
+
+    llm, calls = make_llm(router)
+    new_body, _spans, count, re_blocking, _ = await run_revise(
+        store, llm, blocking=[over], spans=None)
+    assert new_body == BODY                        # 截断残稿被拒，保留原稿
+    assert count == 1 and len(re_blocking) == 1
+    assert sum(1 for b in calls if b.get("stream")) == 1
+
+
 # ---------------------------------------------------------------- deaify 两阶段
 
 async def test_deaify_targeted_drops_overlong_and_keeps_better(store, make_llm):
@@ -329,6 +383,39 @@ async def test_deaify_whole_fallback_accepted_and_spans_dropped(store, make_llm)
         emit=lambda k, p: None, doc=doc, report=detect(FLAVOR_BODY))
     assert changed is True and doc.body == clean
     assert "beat_spans" not in doc.meta
+
+
+async def test_deaify_whole_fallback_over_cap_rejected(store, make_llm):
+    """N2：整章去味兜底稿分数更优但**把正文吹过章长硬顶** → 拒收保留上一版。
+
+    否则 ⑦ 终检 over_length 判死：写作+压缩+去味全白烧，重跑同样 lottery 可复发。
+    采纳判据在「分数不劣化」之外补 ``count_words ≤ max_words``（writing.py 传
+    length_cap(target)）。
+    """
+    from harness.text import count_words
+
+    clean_long = FILLER + "天光大亮。" * 30      # 分数远优于原稿，但比原稿长
+    cap = count_words(FLAVOR_BODY)              # 原稿正好压在硬顶上
+    assert count_words(clean_long) > cap
+
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream"):
+            assert "【待改正文】" in prompt
+            return {"chunks": [clean_long]}
+        if "【被点名的片段】" in prompt:
+            return json.dumps({"edits": [{"index": 1, "replacement": "晃" * 100}]},
+                              ensure_ascii=False)     # 过长全丢 → 零落地 → 兜底
+        raise AssertionError(f"路由不到：{prompt[:60]}…")
+
+    llm, calls = make_llm(router)
+    doc = doc_of(FLAVOR_BODY)
+    changed = await revise.deaify_if_needed(
+        store=store, llm=llm, prompts=PromptLoader(home_dir=store.root),
+        emit=lambda k, p: None, doc=doc, report=detect(FLAVOR_BODY),
+        max_words=cap)
+    assert changed is False and doc.body == FLAVOR_BODY
+    assert sum(1 for b in calls if b.get("stream")) == 1   # 兜底跑了但被硬顶判据拒收
 
 
 async def test_deaify_review_ai_flavor_triggers_without_serious(store, make_llm):
