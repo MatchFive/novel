@@ -329,14 +329,14 @@ def _cmd_worldcore(sess: RunSession, store: ProjectStore, arg: str) -> None:
     from harness.prompts.loader import PromptLoader
     from harness.world_variation import readme_premise, resolve_variation
 
-    comp = sess.make_components()
+    comp = sess.components()
     if comp is None:
         print(_STUB_NOTICE)
         return
     premise = (arg or "").strip() or readme_premise(store.root)
     picks, block = asyncio.run(resolve_variation(
         store=store, settings=sess.settings, llm=comp.llm,
-        prompts=PromptLoader(home_dir=store.root),
+        prompts=PromptLoader(project_root=store.root),
         premise=premise, constraints="（无）"))
     if picks is None:
         print("世界已有设定条目——用户内容就是这本书的坐标，未生成。"
@@ -364,7 +364,7 @@ def _cmd_prompteval(sess: RunSession, store: ProjectStore, arg: str) -> None:
         save_snapshot,
     )
 
-    comp = sess.make_components()
+    comp = sess.components()
     if comp is None:
         print(_STUB_NOTICE)
         return
@@ -372,7 +372,7 @@ def _cmd_prompteval(sess: RunSession, store: ProjectStore, arg: str) -> None:
 
     arg = (arg or "").strip()
     names = None if not arg or arg == "all" else arg.split()
-    prompts = PromptLoader(home_dir=store.root)
+    prompts = PromptLoader(project_root=store.root)
     try:
         results = asyncio.run(run_suite(comp.llm, prompts, names))
     except KeyError as exc:
@@ -402,7 +402,7 @@ def _cmd_stylecollect(sess: RunSession, store: ProjectStore, arg: str) -> None:
         split_chunks,
     )
 
-    comp = sess.make_components()
+    comp = sess.components()
     if comp is None:
         print(_STUB_NOTICE)
         return
@@ -430,7 +430,7 @@ def _cmd_stylecollect(sess: RunSession, store: ProjectStore, arg: str) -> None:
 
     try:
         summary = asyncio.run(collect(
-            store=store, llm=comp.llm, prompts=PromptLoader(home_dir=store.root),
+            store=store, llm=comp.llm, prompts=PromptLoader(project_root=store.root),
             text=text, replace=replace))
     except StyleCollectError as exc:
         print(f"文风采集失败：{exc}")

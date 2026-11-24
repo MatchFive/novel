@@ -96,12 +96,22 @@ def test_start_run_happy_path(tmp_path, monkeypatch):
 
 
 def test_repl_has_no_session_knowledge():
-    """repl.py 不再持有 session 知识（纯委托）：无 _make_components / _Session 定义。"""
+    """repl.py 不再持有 session 知识（纯委托）：无 make_components / _Session 定义。"""
     from harness import repl
 
     src = inspect.getsource(repl)
-    assert "_make_components" not in src
+    assert "make_components" not in src
     assert "class _Session" not in src
+
+
+def test_repl_prompt_loader_uses_project_root():
+    """repl.py 的 PromptLoader 口径 = project_root（session.py:116 同款）：
+    home_dir=store.root 会把项目根当 home，用户级 ~/.harness/prompts 覆盖被静默跳过。"""
+    from harness import repl
+
+    src = inspect.getsource(repl)
+    assert "PromptLoader(home_dir=" not in src
+    assert "PromptLoader(project_root=" in src
 
 
 # ------------------------------------------------------------------ 终审 Finding ①

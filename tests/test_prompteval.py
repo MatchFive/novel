@@ -211,7 +211,7 @@ def test_cmd_prompteval_stub_notice(store, capsys):
     from harness import repl
 
     class _Sess:
-        def make_components(self):
+        def components(self):
             return None
 
     repl._cmd_prompteval(_Sess(), store, "")

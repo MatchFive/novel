@@ -222,7 +222,7 @@ def test_cmd_stylecollect_stub_notice(store, capsys):
     from harness import repl
 
     class _Sess:
-        def make_components(self):
+        def components(self):
             return None
 
     repl._cmd_stylecollect(_Sess(), store, "x.txt")
@@ -233,7 +233,7 @@ def test_cmd_stylecollect_missing_file(store, capsys, tmp_path):
     from harness import repl
 
     class _Sess:
-        def make_components(self):
+        def components(self):
             return object()          # 非 None 即可（不该被用到读文件之前）
 
     repl._cmd_stylecollect(_Sess(), store, str(tmp_path / "不存在.txt"))

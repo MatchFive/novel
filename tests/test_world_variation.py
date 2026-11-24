@@ -361,7 +361,7 @@ def test_cmd_worldcore_stub_notice(store, capsys):
     from harness import repl
 
     class _Sess:
-        def make_components(self):
+        def components(self):
             return None
 
     repl._cmd_worldcore(_Sess(), store, "")
