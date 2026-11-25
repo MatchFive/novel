@@ -126,6 +126,22 @@ export default function App() {
     [projectId, projectTitle, counts, refreshCounts],
   );
 
+  /** 书架管理（2026-11-25）：重命名/删除/创建后刷新；删的是当前书 → 切到第一本，
+   *  一本不剩 → 清空选择回整页书架屏。 */
+  const handleProjectsChanged = useCallback(
+    (removedId?: string) => {
+      void loadProjects().then((list) => {
+        if (removedId && projectId === removedId) {
+          if (list.length > 0) selectProject(list[0].id);
+          else setProjectId(null);
+        }
+      }).catch((err) => {
+        setBookshelfError(err instanceof Error ? err.message : String(err));
+      });
+    },
+    [loadProjects, projectId, selectProject],
+  );
+
   async function createProject(title: string) {
     setBookshelfHint(null);
     try {
@@ -169,6 +185,7 @@ export default function App() {
             onNavigate={navigate}
             projects={projects}
             onSelectProject={selectProject}
+            onProjectsChanged={handleProjectsChanged}
             running={running}
             status={status}
             onStateChange={(r, s) => {

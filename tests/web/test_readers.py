@@ -218,3 +218,18 @@ def test_issues_filter(client, fx):
     assert [i["id"] for i in by_source] == ["0002"]
     audit_pending = client.get(f"/api/project/{fx}/issues?source=audit&status=pending").json()
     assert [i["id"] for i in audit_pending] == ["0001"]
+
+
+def test_characters_memory_entry_merged(client, fx):
+    """角色视图带记忆现状（2026-11-25 用户反馈）：memory 并入主要角色——
+    按名/别名匹配记忆库 state.characters；无记忆的角色如实 null；龙套不带。"""
+    resp = client.get(f"/api/project/{fx}/characters")
+    assert resp.status_code == 200
+    body = resp.json()
+    hero = body["protagonists"][0]
+    assert hero["memory"]["realm"] == "青峰山"
+    assert hero["memory"]["status"] == "alive"
+    # 配角乙无记忆条目 → null（不是缺键）
+    assert body["candidates"][0]["memory"] is None
+    # 龙套是裸 member：无 memory 键
+    assert "memory" not in body["walk_ons"][0]

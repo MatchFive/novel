@@ -95,3 +95,31 @@ def test_open_folder_unknown_404_and_failure_500(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "startfile", boom)
     resp = client.post(f"/api/projects/{pid}/open_folder")
     assert resp.status_code == 500 and "error" in resp.json()
+
+
+def test_rename_project_rewrites_readme_title(tmp_path):
+    """重命名（2026-11-25 用户反馈「书架编辑」）：PUT 改 README 题头——
+    目录 slug（项目 id）不动，书架立即列新名。"""
+    client, novels = _client(tmp_path)
+    pid = _mk(client, "旧名之书")
+
+    resp = client.put(f"/api/projects/{pid}", json={"title": "新名之书"})
+    assert resp.status_code == 200 and resp.json()["title"] == "新名之书"
+    readme = (novels / pid / "README.md").read_text(encoding="utf-8")
+    assert readme.splitlines()[0] == "# 新名之书"
+    # 其余行原样保留
+    assert "题材：" in readme
+    # id 不变、书架列新名
+    listed = {p["id"]: p["title"] for p in client.get("/api/projects").json()["projects"]}
+    assert listed[pid] == "新名之书"
+    assert (novels / pid).is_dir()
+
+
+def test_rename_unknown_404_and_empty_title_400(tmp_path):
+    client, _novels = _client(tmp_path)
+    assert client.put("/api/projects/不存在之书", json={"title": "x"}).status_code == 404
+    pid = _mk(client, "改名之书")
+    resp = client.put(f"/api/projects/{pid}", json={"title": "   "})
+    assert resp.status_code == 400
+    before = client.get("/api/projects").json()["projects"]
+    assert [p["title"] for p in before if p["id"] == pid] == ["改名之书"]

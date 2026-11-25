@@ -1582,3 +1582,71 @@ h4 {
   flex: 1;
   min-width: 200px;
 }
+
+
+/* ---------------------------------------------------------------- 侧栏书架管理（2026-11-25 用户反馈） */
+
+.book-row-side {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.book-row-side .book-item {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.book-mini {
+  flex: none;
+  padding: 2px 5px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.book-mini.danger {
+  color: #b04a4a;
+}
+
+.book-edit {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.book-edit input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 13px;
+}
+
+.book-confirm-side {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 2px 0 8px;
+  padding: 6px 8px;
+  border: 1px solid #d9a0a0;
+  border-radius: 6px;
+  background: #fdf3f3;
+  font-size: 12px;
+}
+
+.book-confirm-side span {
+  flex: 1;
+  min-width: 100%;
+}
+
+.book-confirm-side .danger {
+  color: #b04a4a;
+}

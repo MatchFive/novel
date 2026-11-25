@@ -187,11 +187,13 @@ def _load_review(root: Path, seq: int):
 # ---------------------------------------------------------------- characters
 
 def characters_view(store: ProjectStore) -> dict:
-    """主角 / 候选（各带 card dict|None）/ 龙套（裸 member）+ counts。
+    """主角 / 候选（各带 card dict|None + memory dict|None）/ 龙套（裸 member）+ counts。
 
     三档划分与无卡判定全在 ``harness.characters``（X3 唯一源），这里只做 JSON 组装。
     counts：carded = 主要角色里有卡数；pending = 无卡数；walk_on = 龙套数
     （与 sidebar ``characters_pending``= uncarded_major 同口径）。
+    memory（2026-11-25 用户反馈「角色页查看各项信息」）：记忆库 state.characters
+    按名/别名并入主要角色；无条目如实 null；龙套不带（裸 member 契约不变）。
     """
     try:
         analysis = collect_candidates(store)
@@ -200,10 +202,16 @@ def characters_view(store: ProjectStore) -> dict:
         analysis = None
     carded = carded_names(store)
     cards = _cards_by_name(store)
+    memories = _memories_by_name(store)
 
     def _with_card(member: CastMember) -> dict:
         item = asdict(member)
         item["card"] = cards.get(member.name)  # 无卡（卡名与 alias 都不命中）→ None
+        # 记忆现状：先按成员名，落空再按卡的规范名（成员名可能是卡 alias，
+        # 如「夜枝（林晚）」→ 记忆键「林晚」）；都没有如实 None。
+        card = item["card"]
+        item["memory"] = memories.get(member.name) or (
+            memories.get(str(card.get("name") or "").strip()) if card else None)
         return item
 
     if analysis is None:
@@ -234,6 +242,23 @@ def _cards_by_name(store: ProjectStore) -> dict[str, dict]:
             name = str(key).strip()
             if name:
                 out[name] = card
+    return out
+
+
+def _memories_by_name(store: ProjectStore) -> dict[str, dict]:
+    """记忆库角色现状按名/别名映射到整条 entry（characters_view 的 memory 字段）。"""
+    out: dict[str, dict] = {}
+    try:
+        state = MemoryStore(store.root).read_state()
+    except (OSError, FileFormatError):
+        return out
+    characters = state.get("characters")
+    if not isinstance(characters, dict):
+        return out
+    for name, entry in characters.items():
+        if not isinstance(entry, dict):
+            continue
+        out[str(name).strip()] = entry
     return out
 
 

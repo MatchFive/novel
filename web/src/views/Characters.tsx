@@ -131,6 +131,35 @@ function MemberCard({ member, onDraft }: { member: CastMemberWithCard; onDraft: 
           ))}
         </details>
       )}
+      {member.memory && (
+        <details className="card-detail" open>
+          <summary>记忆现状</summary>
+          {Object.entries(MEMORY_LABELS).map(([key, label]) => {
+            const value = member.memory?.[key];
+            if (value === undefined || value === null || value === "") return null;
+            return (
+              <div key={key} className="kv">
+                <span className="kv-key">{label}</span>
+                <span className="kv-value">
+                  {typeof value === "string" ? value : JSON.stringify(value)}
+                </span>
+              </div>
+            );
+          })}
+        </details>
+      )}
     </div>
   );
 }
+
+/** 记忆库 state.characters 条目的展示标签（readers.py 投影的原文键）。 */
+const MEMORY_LABELS: Record<string, string> = {
+  status: "状态",
+  realm: "境界",
+  level: "位阶",
+  location: "位置",
+  affiliation: "势力",
+  notes: "近况",
+  last_seen: "最后出现于",
+  updated: "更新于",
+};

@@ -90,6 +90,22 @@ def create_project(library_root: Path, title: str, story: dict | None = None) ->
     return ProjectInfo(path=path, title=title)
 
 
+def rename_project(path: Path, title: str) -> None:
+    """改书名（2026-11-25 用户反馈「书架编辑」）：只重写 README 题头行。
+
+    目录 slug（项目 id）不动——id 稳定，显示名自由改。无题头行则前置一行
+    （_read_title 的兜底逆操作）；README 其余行原样保留。
+    """
+    readme = Path(path) / README_NAME
+    lines = readme.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(lines):
+        if line.strip().startswith("# "):
+            lines[i] = f"# {title}"
+            readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return
+    readme.write_text(f"# {title}\n" + "\n".join(lines) + "\n", encoding="utf-8")
+
+
 def list_projects(library_root: Path) -> list[ProjectInfo]:
     library_root = Path(library_root)
     library_root.mkdir(parents=True, exist_ok=True)

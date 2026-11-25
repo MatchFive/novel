@@ -125,6 +125,8 @@ export interface CastMember {
 export interface CastMemberWithCard extends CastMember {
   /** 角色卡（list_characters 的 meta dict）；无卡 → null。 */
   card: Record<string, unknown> | null;
+  /** 记忆库角色现状（state.characters 条目：realm/location/affiliation/notes…）；无 → null。 */
+  memory: Record<string, unknown> | null;
 }
 
 export interface CharactersResponse {

@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { apiPost } from "../api/client";
+import { deleteProject, openProjectFolder, renameProject } from "../api/projects";
 import type { ProjectRef } from "../api/types";
 import { useSession } from "../state/session";
 import type { ViewKey } from "../views";
@@ -42,14 +43,21 @@ interface SidebarProps {
   onNavigate: (view: ViewKey) => void;
   projects: ProjectRef[];
   onSelectProject: (id: string) => void;
+  /** 书架管理（2026-11-25）：重命名/删除/打开文件夹后刷新列表；删除当前书时传被删 id。 */
+  onProjectsChanged: (removedId?: string) => void;
   running: boolean;
   status: string | null;
   onStateChange: (running: boolean, status: string | null) => void;
 }
 
-export function Sidebar({ view, onNavigate, projects, onSelectProject, running, status, onStateChange }: SidebarProps) {
+export function Sidebar({ view, onNavigate, projects, onSelectProject, onProjectsChanged,
+                          running, status, onStateChange }: SidebarProps) {
   const { projectId, projectTitle, counts } = useSession();
   const [commandError, setCommandError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [bookError, setBookError] = useState<string | null>(null);
 
   async function command(name: "pause" | "resume" | "abort") {
     setCommandError(null);
@@ -66,6 +74,39 @@ export function Sidebar({ view, onNavigate, projects, onSelectProject, running, 
   }
 
   const paused = status === "paused";
+
+  async function rename(id: string) {
+    const title = editTitle.trim();
+    if (!title) return;
+    setBookError(null);
+    try {
+      await renameProject(id, title);
+      setEditingId(null);
+      onProjectsChanged();
+    } catch (err) {
+      setBookError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function openFolder(id: string) {
+    setBookError(null);
+    try {
+      await openProjectFolder(id);
+    } catch (err) {
+      setBookError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function remove(id: string) {
+    setBookError(null);
+    try {
+      await deleteProject(id);
+      setConfirmId(null);
+      onProjectsChanged(id);
+    } catch (err) {
+      setBookError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   return (
     <aside className="sidebar">
@@ -105,17 +146,84 @@ export function Sidebar({ view, onNavigate, projects, onSelectProject, running, 
         <ul className="books-list">
           {projects.map((p) => (
             <li key={p.id}>
-              <button
-                className={p.id === projectId ? "book-item active" : "book-item"}
-                title={p.title}
-                onClick={() => onSelectProject(p.id)}
-              >
-                {p.title}
-              </button>
+              {editingId === p.id ? (
+                <form
+                  className="book-edit"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void rename(p.id);
+                  }}
+                >
+                  <input
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    autoFocus
+                  />
+                  <button type="submit" className="btn-ghost" disabled={!editTitle.trim()}>
+                    存
+                  </button>
+                  <button type="button" className="btn-ghost" onClick={() => setEditingId(null)}>
+                    取消
+                  </button>
+                </form>
+              ) : (
+                <div className="book-row-side">
+                  <button
+                    className={p.id === projectId ? "book-item active" : "book-item"}
+                    title={p.title}
+                    onClick={() => onSelectProject(p.id)}
+                  >
+                    {p.title}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost book-mini"
+                    title="重命名"
+                    onClick={() => {
+                      setEditingId(p.id);
+                      setEditTitle(p.title);
+                      setConfirmId(null);
+                    }}
+                  >
+                    ✏️
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost book-mini"
+                    title="打开项目文件夹"
+                    onClick={() => void openFolder(p.id)}
+                  >
+                    📂
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost book-mini danger"
+                    title="删除项目"
+                    onClick={() => {
+                      setConfirmId(p.id);
+                      setEditingId(null);
+                    }}
+                  >
+                    🗑
+                  </button>
+                </div>
+              )}
+              {confirmId === p.id && (
+                <div className="book-confirm-side">
+                  <span>删除《{p.title}》？不可恢复。</span>
+                  <button type="button" className="btn-ghost danger" onClick={() => void remove(p.id)}>
+                    确认
+                  </button>
+                  <button type="button" className="btn-ghost" onClick={() => setConfirmId(null)}>
+                    取消
+                  </button>
+                </div>
+              )}
             </li>
           ))}
         </ul>
         <div className="books-current" title={projectId}>{projectTitle}</div>
+        {bookError && <p className="run-error">{bookError}</p>}
       </div>
     </aside>
   );

@@ -29,7 +29,7 @@ from pydantic import BaseModel, field_validator
 from harness.characters import carded_names, collect_candidates
 from harness.config import TIERS, Settings, load_settings
 from harness.memory.store import MemoryStore
-from harness.projects import ProjectInfo, create_project, list_projects
+from harness.projects import ProjectInfo, create_project, list_projects, rename_project
 from harness.run.events import EventLog
 from harness.run.issues import Issue, IssuesStore
 from harness.run.state import RunState
@@ -62,6 +62,12 @@ def _web_dist() -> Path | None:
 #: ``EventLog.tail(n)`` 取末尾 n 条；取全量流给一个大数（n 超过总数时即全量，
 #: 语义见 tail 实现），避免 touch EventLog 私有成员。
 _TAIL_ALL = 10 ** 9
+
+
+class ProjectTitleBody(BaseModel):
+    """PUT /api/projects/{id}：重命名（改 README 题头，目录 slug 不动）。"""
+
+    title: str
 
 
 class CreateProjectBody(BaseModel):
@@ -318,6 +324,24 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
         root = request.app.state.settings.library_root
         info = create_project(Path(root), body.title.strip())
         return {"id": info.path.name, "title": info.title}
+
+    @api.put("/projects/{project_id}")
+    def rename_project_endpoint(project_id: str, body: ProjectTitleBody,
+                                request: Request) -> dict:
+        """重命名项目（2026-11-25 用户反馈「书架编辑」）：改 README 题头，id 不动。
+
+        与 run 不互斥——README 题头非 run 热区（run 写的是 chapters/memory/issues），
+        单行原子写竞争代价可忽略。空标题 400；未知项目 404 先行（不动刀）。
+        """
+        info = _project_info(project_id, request.app.state.settings)  # 404 先行
+        title = body.title.strip()
+        if not title:
+            return JSONResponse(status_code=400, content={"error": "title 不能为空"})
+        try:
+            rename_project(info.path, title)
+        except OSError as exc:
+            return JSONResponse(status_code=500, content={"error": f"重命名失败：{exc}"})
+        return {"id": project_id, "title": title}
 
     @api.delete("/projects/{project_id}")
     def delete_project(project_id: str, request: Request) -> dict:
