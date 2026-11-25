@@ -306,9 +306,12 @@ class OpenAICompatClient:
                 produced.append(tail)
                 yield tail
             if not "".join(produced).strip():
-                # 一个 delta 都没吐也"正常结束" = 空稿，不能静默成功
-                kind = "starved" if state.finish_reason == "length" else (
-                    "empty" if state.finish_reason == "stop" else "api")
+                # 一个 delta 都没吐也"正常结束" = 空稿，不能静默成功。
+                # T3：分类对齐 P40 非流式口径——length=截断(starved)，其余
+                # （stop/content_filter/无 finish chunk 的干净关流…）一律 empty
+                # （扩额重试一次）；此前非 stop/length 判 "api"：非流式会重试，
+                # 流式（写作链全走流式）直接 api 硬败，且语义骗人（并无 API 错误）。
+                kind = "starved" if state.finish_reason == "length" else "empty"
                 raise LLMError("empty_stream", transient=state.finish_reason == "length",
                                finish_reason=state.finish_reason, kind=kind)
         finally:

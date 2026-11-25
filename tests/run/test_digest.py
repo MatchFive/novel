@@ -82,3 +82,32 @@ def test_digest_sort_key_tolerates_mixed_non_int_vols(store):
     assert "（卷号缺失）" in text
     assert "- 第2卷 正常卷" in text
     assert progress_digest(store) == text  # 排序稳定，双跑一致
+
+
+def test_digest_tolerates_gbk_world_md(store):
+    """R1：GBK 保存的 world.md（UnicodeDecodeError）不再炸掉摘要——坏文件经 loop 被归类
+    「LLM 调用失败」会烧 noop 步把 run 判停（排查方向全错）；摘要可见注记 + 其余节照出。"""
+    store.write_chapter(ChapterDoc(seq=1, meta={"seq": 1, "title": "开篇", "status": "done"},
+                                   body="x"))
+    (store.root / "world.md").write_bytes("# 世界观\n\n### 地理\n\n黑水城。".encode("gbk"))
+    text = progress_digest(store)
+    assert "世界观（0）" in text and "解析失败" in text
+    assert "章节（1）：done 1" in text
+
+
+def test_digest_tolerates_gbk_character_card(store):
+    """R1：GBK 角色卡 → list_characters 的 UnicodeDecodeError 不炸摘要（可见注记）。"""
+    (store.root / "characters").mkdir(parents=True, exist_ok=True)
+    (store.root / "characters" / "陆昭.md").write_bytes("# 陆昭\n\n人设。".encode("gbk"))
+    text = progress_digest(store)
+    assert "角色（0）" in text and "解析失败" in text
+
+
+def test_digest_tolerates_gbk_plots(store):
+    """R1：GBK vol-N.md → read_plots 的 UnicodeDecodeError 不炸摘要（该卷零情节+注记）。"""
+    store.upsert_arcs([{"vol": 1, "title": "崛起", "goal": "g"}])
+    plots = store.root / "outline" / "plots"
+    plots.mkdir(parents=True, exist_ok=True)
+    (plots / "vol-01.md").write_bytes("# 第1卷情节\n\n### 1. 夜袭\n- 状态: planned\n".encode("gbk"))
+    text = progress_digest(store)
+    assert "第1卷" in text and "解析失败" in text

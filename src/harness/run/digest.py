@@ -53,8 +53,16 @@ def progress_digest(store: ProjectStore) -> str:
         title = str(arc.get("title") or "")
         goal = str(arc.get("goal") or "").strip()
         counts = {s: 0 for s in _PLOT_STATUSES}
+        plots_broken = False
         if vol is not None:
-            for plot in store.read_plots(vol):
+            # R1：坏 plots 文件（GBK/坏档）不容错会穿出 digest → 被 loop 归类
+            # 「LLM 调用失败」烧 noop 步判停 run（排查方向全错）；按零情节 + 可见注记
+            try:
+                plots = store.read_plots(vol)
+            except (OSError, UnicodeDecodeError, FileFormatError) as exc:
+                log.warning("digest 坏 plots 文件（第%s卷），按零情节处理: %s", vol, exc)
+                plots, plots_broken = [], True
+            for plot in plots:
                 status = str(plot.get("status") or "planned")
                 if status in counts:
                     counts[status] += 1
@@ -62,7 +70,10 @@ def progress_digest(store: ProjectStore) -> str:
         if title:
             parts.append(title)
         parts.append(f"目标：{goal or '—'}")
-        parts.append("情节 " + " / ".join(f"{s} {counts[s]}" for s in _PLOT_STATUSES))
+        if plots_broken:
+            parts.append("情节 **文件解析失败**（请手工修正；本卷按零情节处理）")
+        else:
+            parts.append("情节 " + " / ".join(f"{s} {counts[s]}" for s in _PLOT_STATUSES))
         lines.append(" ".join(parts))
 
     # 章节：done/writing/planned 计数 + 最近一章 seq+标题（坏章跳过）
@@ -79,17 +90,31 @@ def progress_digest(store: ProjectStore) -> str:
                  + f"；最近：{recent}")
 
     # 角色：计数 + 名字（store 按文件名排序，输出稳定）
-    cards = store.list_characters()
-    names = "、".join(c["name"] for c in cards) or "—"
-    lines.append(f"角色（{len(cards)}）：{names}")
+    # R1：GBK 卡等 UnicodeDecodeError 同 arcs 口径——零角色 + 可见注记，不炸摘要
+    try:
+        cards = store.list_characters()
+    except (OSError, UnicodeDecodeError, FileFormatError) as exc:
+        log.warning("digest 坏角色卡，按零角色处理: %s", exc)
+        cards = []
+        lines.append("角色（0）：**角色名册解析失败**（请手工修正；本次摘要按零角色处理）")
+    else:
+        names = "、".join(c["name"] for c in cards) or "—"
+        lines.append(f"角色（{len(cards)}）：{names}")
 
     # 世界观：条目数 + 分类计数（按文件内出现顺序，确定性）
-    entries = store.read_world()
-    cats: dict[str, int] = {}
-    for entry in entries:
-        category = str(entry.get("category") or "未分类")
-        cats[category] = cats.get(category, 0) + 1
-    cat_text = " / ".join(f"{k} {v}" for k, v in cats.items()) or "—"
-    lines.append(f"世界观（{len(entries)}）：{cat_text}")
+    # R1：GBK world.md 同口径——零条目 + 可见注记，不炸摘要
+    try:
+        entries = store.read_world()
+    except (OSError, UnicodeDecodeError, FileFormatError) as exc:
+        log.warning("digest 坏 world.md，按零条目处理: %s", exc)
+        entries = []
+        lines.append("世界观（0）：**world.md 解析失败**（请手工修正；本次摘要按零条目处理）")
+    else:
+        cats: dict[str, int] = {}
+        for entry in entries:
+            category = str(entry.get("category") or "未分类")
+            cats[category] = cats.get(category, 0) + 1
+        cat_text = " / ".join(f"{k} {v}" for k, v in cats.items()) or "—"
+        lines.append(f"世界观（{len(entries)}）：{cat_text}")
 
     return "\n".join(lines)

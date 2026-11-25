@@ -177,3 +177,22 @@ async def test_async_context_manager_closes_on_exit():
         assert r.text == "x"
     with pytest.raises(LLMError):
         await client.complete([{"role": "user", "content": "hi"}], model="m")
+
+
+@pytest.mark.parametrize("chunks", [
+    [],  # 网关干净关流：零 content chunk、零 finish chunk
+    [('{"choices":[{"delta":{},"finish_reason":"content_filter"}],'
+      '"model":"m","object":"chat.completion.chunk","created":0}')],
+])
+async def test_stream_empty_odd_finish_is_empty_not_api(chunks):
+    """T3：流式空聚合 + 非 stop/length 收尾（无 finish chunk / content_filter）→
+    kind="empty"（对齐 P40 非流式口径）——此前判 "api"：非流式会扩额重试一次，
+    流式（写作链全走流式）直接 api 硬败，分类语义还骗人（并无 API 错误）。"""
+    def handler(req):
+        body = "".join(f"data: {c}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, content=body,
+                              headers={"Content-Type": "text/event-stream"})
+    with pytest.raises(LLMError) as ei:
+        await make_client(handler).stream_completion(
+            [{"role": "user", "content": "hi"}], model="m")
+    assert ei.value.kind == "empty"
