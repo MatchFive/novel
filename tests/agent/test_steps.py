@@ -58,3 +58,26 @@ def test_malformed_tool_calls_and_bad_content_raises():
     r = {"tool_calls": [{"name": "broken", "arguments": "{oops"}], "content": "完全不是 JSON"}
     with pytest.raises(StepParseError):
         parse_step(r)
+
+
+# ------------------------------------------------------------------ R6（2026-11-24 缺陷复审）
+
+def test_parse_step_non_str_tool_name_falls_back_to_content():
+    """R6：畸形网关回的 tool_call.name 非 str（None/数字）→ 必须落 content 协议，
+    不得把非 str action 交给 loop（loop 里 decision.action.strip() 会 AttributeError 崩 run）。"""
+    resp = {
+        "tool_calls": [{"name": None, "arguments": "{}"}],
+        "content": '{"thought": "t", "action": "write_chapter", "args": {"seq": 1}}',
+    }
+    d = parse_step(resp)
+    assert d.action == "write_chapter" and isinstance(d.action, str)
+
+
+def test_parse_step_non_str_tool_name_no_content_raises():
+    """name 非 str 且 content 也没有可解析决策 → StepParseError（不是放行畸形 action）。"""
+    import pytest
+
+    from harness.agent.steps import StepParseError
+
+    with pytest.raises(StepParseError):
+        parse_step({"tool_calls": [{"name": 123, "arguments": "{}"}]})

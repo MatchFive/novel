@@ -8,6 +8,7 @@ status：pending / resolved / ignored；`list()` 默认只看 pending。
 import json
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,29 @@ log = logging.getLogger("run.issues")
 ISSUES_DIR = Path(".harness") / "issues"
 
 STATUSES = frozenset({"pending", "resolved", "ignored"})
+
+#: **按目录**的写锁（进程内）——R2：id 分配（max(glob)+1）与落盘必须在同一临界区，
+#: 否则并发 add → 同 id 后写覆盖先写（issue 静默丢失）。与 events.py 的 _lock_for 同款。
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_key(path: Path) -> str:
+    """稳定的注册键。**不用 resolve()**：Windows 上它对不存在的路径返回 ``\\\\?\\``
+    前缀形态、存在后返回普通形态——目录创建前后同一目录算出**两把锁**（R2 调试实录），
+    锁形同虚设。absolute()+normcase 不随存在性变化。"""
+    return os.path.normcase(str(Path(path).absolute()))
+
+
+def _lock_for(dir_path: Path) -> threading.Lock:
+    """取某个 issues 目录的写锁（按规范化绝对路径；不存在则建）。"""
+    key = _lock_key(dir_path)
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LOCKS[key] = lock
+        return lock
 
 
 @dataclass
@@ -44,30 +68,32 @@ class IssuesStore:
 
         ``chapter`` 为可选关联章号（P5 审计候选）；不传为 None，签名向后兼容。
         """
-        self.dir.mkdir(parents=True, exist_ok=True)
-        nxt = max((int(p.stem) for p in self.dir.glob("*.json") if p.stem.isdigit()), default=0) + 1
-        issue = Issue(
-            id=f"{nxt:04d}",
-            source=source,
-            title=title,
-            detail=detail,
-            quote=quote,
-            status="pending",
-            created_at=datetime.now(UTC).isoformat(),
-            chapter=chapter,
-        )
-        self._save(issue)
+        with _lock_for(self.dir):  # R2：id 分配 + 落盘同一临界区（并发 add 不再互相覆盖）
+            self.dir.mkdir(parents=True, exist_ok=True)
+            nxt = max((int(p.stem) for p in self.dir.glob("*.json") if p.stem.isdigit()), default=0) + 1
+            issue = Issue(
+                id=f"{nxt:04d}",
+                source=source,
+                title=title,
+                detail=detail,
+                quote=quote,
+                status="pending",
+                created_at=datetime.now(UTC).isoformat(),
+                chapter=chapter,
+            )
+            self._save(issue)
         return issue
 
     def set_status(self, id: str, status: str) -> Issue:
         """更新状态；未知 id 抛 KeyError，非法 status 抛 ValueError。"""
         if status not in STATUSES:
             raise ValueError(f"非法 status: {status}")
-        issue = self._load_one(id)
-        if issue is None:
-            raise KeyError(f"未知 issue id: {id}")
-        issue.status = status
-        self._save(issue)
+        with _lock_for(self.dir):  # R2：读-改-写同一临界区（与并发 add/处置不交错）
+            issue = self._load_one(id)
+            if issue is None:
+                raise KeyError(f"未知 issue id: {id}")
+            issue.status = status
+            self._save(issue)
         return issue
 
     def _save(self, issue: Issue) -> None:
@@ -83,7 +109,8 @@ class IssuesStore:
             "created_at": issue.created_at,
             "chapter": issue.chapter,
         }
-        tmp = path.with_name(path.name + ".tmp")
+        # R2：tmp 名带 pid+线程 id——固定名在并发下互踩（Windows → PermissionError）
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
 

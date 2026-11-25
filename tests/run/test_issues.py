@@ -98,3 +98,32 @@ def test_issues_list_keeps_source(tmp_path):
     payload = json.loads((tmp_path / ".harness" / "issues" / "0002.json")
                          .read_text(encoding="utf-8"))
     assert payload["source"] == "check"
+
+
+# ------------------------------------------------------------------ R2（2026-11-24 缺陷复审）
+
+def test_concurrent_adds_never_lose_issues(tmp_path):
+    """R2：后台 run 落 issues 时 REPL 同时 /check —— id 分配（max(glob)+1）与落盘
+    必须在同一把锁里，否则同 id 后写覆盖先写（issue 静默丢失）、Windows 上并发写
+    同名 tmp → PermissionError。"""
+    import threading
+
+    store = IssuesStore(tmp_path)
+    errors = []
+
+    def worker():
+        try:
+            for i in range(15):
+                store.add(source="check", title=f"t{i}", detail="d")
+        except Exception as exc:  # noqa: BLE001 - 竞态下 PermissionError 也算失守
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    issues = store.list("pending")
+    assert len(issues) == 8 * 15                    # 零丢失
+    assert len({i.id for i in issues}) == 8 * 15    # id 全唯一

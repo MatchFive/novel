@@ -48,7 +48,12 @@ def parse_step(response) -> StepDecision:
     if tool_calls:
         try:
             call = tool_calls[0]
-            action = call["name"]
+            raw_name = call["name"]
+            if not isinstance(raw_name, str):
+                # R6：畸形网关可能回非 str 的 name（None/数字）——放行会在 loop 的
+                # decision.action.strip() 崩 run；这里拒收，落入 content 协议。
+                raise TypeError(f"tool_call name 非 str: {type(raw_name).__name__}")
+            action = raw_name
             raw_args = call.get("arguments") or "{}"
             args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             if not isinstance(args, dict):

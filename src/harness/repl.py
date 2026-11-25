@@ -664,6 +664,12 @@ def _cmd_issues(sess: RunSession) -> None:
 
     「已解决 / 忽略」的语义与 issues 台账结构不动。
     """
+    if _RUNNER.alive():
+        # R3：审批文件协议是**单槽位**——本条命令的确认卡会覆写 run 的 pending.md、
+        # 结束时双删 → run 的 waiter 永远等不到本轮答案（永久挂起）→ 拒绝执行。
+        print("后台 run 进行中——/issues 的确认卡会践踏 run 的审批（协议单槽位）；"
+              "等 run 结束（或 /abort）后再试。")
+        return
     issues = IssuesStore(sess.store.root)
     pending = issues.list("pending")
     if not pending:
@@ -860,6 +866,11 @@ def _cmd_fix(sess: RunSession) -> None:
     """
     from harness.check.fix import fix_chapter, group_by_chapter
 
+    if _RUNNER.alive():
+        # R3：同 /issues——章级确认卡同样走单槽位审批文件，会践踏后台 run 的审批。
+        print("后台 run 进行中——/fix 的确认卡会践踏 run 的审批（协议单槽位）；"
+              "等 run 结束（或 /abort）后再试。")
+        return
     issues_store = IssuesStore(sess.store.root)
     groups = group_by_chapter(issues_store.list("pending"))
     if not groups:
@@ -924,6 +935,11 @@ def _cmd_skill(sess: RunSession, arg: str) -> None:
     """
     from harness.skills import copy_skill, import_target, resolve_import, user_skills_dir
 
+    if _RUNNER.alive():
+        # R3：同 /issues——同名覆盖确认卡走单槽位审批文件，会践踏后台 run 的审批。
+        print("后台 run 进行中——/skill import 的覆盖确认卡会践踏 run 的审批（协议单槽位）；"
+              "等 run 结束（或 /abort）后再试。")
+        return
     sub, _, rest = arg.strip().partition(" ")
     if sub != "import":
         print("用法：/skill import <路径> [--project]")

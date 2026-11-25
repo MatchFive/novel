@@ -24,6 +24,7 @@ ask 检测到非 TTY（或显式传入 ``non_tty_path``）时，把问题+选项
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import secrets
 import sys
@@ -253,6 +254,15 @@ def _pending_option_count(text: str) -> int:
     return count
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """tmp+replace 原子写（R5，2026-11-24 缺陷复审）：裸 write_text 写一半撞 waiter
+    轮询 → 读到半截答案 → 「答案无效」冤枉附注永久留在 pending.md。
+    state/issues 都是 tmp+replace，这里补齐同一纪律。"""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def write_answer(base: Path, *, indices: list[int], note: str | None = None) -> str:
     """共享的 /answer 校验 + 写盘（repl 与 web 同一逻辑）。
 
@@ -293,7 +303,7 @@ def write_answer(base: Path, *, indices: list[int], note: str | None = None) -> 
     lines = ([f"round:{round_token}"] if round_token else []) + [" ".join(nums)]
     if note:
         lines.append(f"备注:{note}")
-    (base / "pending.answer").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(base / "pending.answer", "\n".join(lines) + "\n")
     return f"已写入 pending.answer：{' '.join(nums)}" + (f"（备注：{note}）" if note else "")
 
 
@@ -312,7 +322,7 @@ def cancel_answer(base: Path) -> str:
         except OSError:
             round_token = None
     lines = ([f"round:{round_token}"] if round_token else []) + ["c"]
-    (base / "pending.answer").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(base / "pending.answer", "\n".join(lines) + "\n")
     return "已写入 pending.answer：c（取消）"
 
 

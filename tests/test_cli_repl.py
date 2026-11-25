@@ -760,3 +760,51 @@ async def test_fix_issue_tells_global_apart_from_unlocatable(tmp_path):
                            settings=settings, issue=missing, ui=_NeverAskedUI())
     assert text == "quote 已不可定位，issue 保持 pending"
     assert missing.id in [i.id for i in issues.list("pending")]   # 两条都保持 pending
+
+
+# ------------------------------------------------------------------ R3（2026-11-24 缺陷复审）
+
+def test_cmd_issues_refused_while_background_run_alive(tmp_path, monkeypatch, capsys):
+    """R3：审批文件协议是**单槽位**——后台 run 等审批时 /issues 的确认卡会覆写
+    pending.md、结束时双删 → run 的 waiter 永远等不到本轮答案（永久挂起）。
+    有活着的后台 run 时必须**拒绝执行**。"""
+    from types import SimpleNamespace
+
+    from harness import repl
+    from harness.run.issues import IssuesStore
+
+    IssuesStore(tmp_path).add(source="check", title="t", detail="d")
+    asked = []
+    sess = SimpleNamespace(
+        store=SimpleNamespace(root=tmp_path),
+        approval_ui=lambda: SimpleNamespace(
+            ask=lambda *a, **k: asked.append(1) or "已解决"),
+    )
+    monkeypatch.setattr(repl._RUNNER, "alive", lambda: True)
+    repl._cmd_issues(sess)
+    assert asked == []                                   # 不得进入审批交互
+    assert "后台" in capsys.readouterr().out             # 如实说明为什么拒绝
+    assert len(IssuesStore(tmp_path).list("pending")) == 1  # 台账原样
+
+
+def test_cmd_fix_refused_while_background_run_alive(tmp_path, monkeypatch, capsys):
+    """R3 同一条：/fix 的章级确认卡同样走单槽位审批文件。"""
+    from types import SimpleNamespace
+
+    from harness import repl
+
+    sess = SimpleNamespace(store=SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(repl._RUNNER, "alive", lambda: True)
+    repl._cmd_fix(sess)
+    assert "后台" in capsys.readouterr().out
+
+
+def test_cmd_skill_refused_while_background_run_alive(monkeypatch, capsys):
+    """R3 同一条：/skill import 的同名覆盖确认卡同样走单槽位审批文件。"""
+    from types import SimpleNamespace
+
+    from harness import repl
+
+    monkeypatch.setattr(repl._RUNNER, "alive", lambda: True)
+    repl._cmd_skill(SimpleNamespace(), "import whatever")
+    assert "后台" in capsys.readouterr().out

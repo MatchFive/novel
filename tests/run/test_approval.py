@@ -674,3 +674,50 @@ def test_repl_answer_uses_shared_write(tmp_path, monkeypatch):
     assert calls == [{"base": base, "indices": [2], "note": "同意"}]
     lines = (base / "pending.answer").read_text(encoding="utf-8").splitlines()
     assert lines[0].startswith("round:") and lines[1] == "2"
+
+
+# ------------------------------------------------------------------ R5（2026-11-24 缺陷复审）
+
+def test_write_answer_atomic_old_answer_survives_write_failure(tmp_path, monkeypatch):
+    """R5：write_answer 必须 tmp+replace 原子写（state/issues 都有，这里反而裸
+    write_text）——写一半撞轮询会让 waiter 读到半截答案、留下「答案无效」的冤枉附注。
+    落盘失败时旧答案必须原样保留。"""
+    import os
+
+    import pytest
+
+    from harness.run.approval import write_answer
+
+    base = tmp_path / ".harness"
+    _write_pending(base)
+    answer = base / "pending.answer"
+    answer.write_text("旧答案\n", encoding="utf-8")
+
+    def boom(src, dst):
+        raise OSError("simulated crash")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError):
+        write_answer(base, indices=[1])
+    assert answer.read_text(encoding="utf-8") == "旧答案\n"
+
+
+def test_cancel_answer_atomic_old_answer_survives_write_failure(tmp_path, monkeypatch):
+    """cancel_answer 同样原子写（R5 同一条的两个写点）。"""
+    import os
+
+    import pytest
+
+    from harness.run.approval import cancel_answer
+
+    base = _pending_with_round(tmp_path)
+    answer = base / "pending.answer"
+    answer.write_text("旧答案\n", encoding="utf-8")
+
+    def boom(src, dst):
+        raise OSError("simulated crash")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError):
+        cancel_answer(base)
+    assert answer.read_text(encoding="utf-8") == "旧答案\n"

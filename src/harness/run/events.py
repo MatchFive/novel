@@ -14,6 +14,7 @@ seq 恢复容忍坏尾行：活动文件不存在 → 1；最后可解析行 seq
 
 import gzip
 import json
+import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,10 +29,22 @@ EVENTS_FILE = "events.log"
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 
+#: **按路径**的 seq 缓存（R4，2026-11-24 缺陷复审）：resolved path → (last_seq, 文件字节数)。
+#: 每 append 全量 read_text 取 seq 是 O(n²)——log 涨到几十 MB 后 web 长跑项目每步数次
+#: 全文读，SSE/答题 API 周期性卡顿。size 未变 → 缓存可信；变化（外部追加/手改）→ 重扫。
+_SEQ_CACHE: dict[str, tuple[int, int]] = {}
+
+
+def _lock_key(path: Path) -> str:
+    """稳定的注册键。**不用 resolve()**：Windows 上它对不存在的路径返回 ``\\\\?\\``
+    前缀形态、存在后返回普通形态——同一文件两把锁/两份缓存（R2 调试实录）。
+    absolute()+normcase 不随存在性变化。"""
+    return os.path.normcase(str(Path(path).absolute()))
+
 
 def _lock_for(path: Path) -> threading.Lock:
-    """取某个 events.log 的写锁（按绝对路径；不存在则建）。"""
-    key = str(Path(path).resolve())
+    """取某个 events.log 的写锁（按规范化绝对路径；不存在则建）。"""
+    key = _lock_key(path)
     with _LOCKS_GUARD:
         lock = _LOCKS.get(key)
         if lock is None:
@@ -63,6 +76,11 @@ class EventLog:
             }
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(event, ensure_ascii=False) + "\n")
+            # R4：写完更新缓存（锁内，与下一次 append 的读缓存不交错）
+            try:
+                _SEQ_CACHE[_lock_key(self.path)] = (event["seq"], self.path.stat().st_size)
+            except OSError:
+                _SEQ_CACHE.pop(_lock_key(self.path), None)
         return event
 
     def _next_seq(self) -> int:
@@ -70,9 +88,21 @@ class EventLog:
         return 1 if last is None else last + 1
 
     def _last_seq(self) -> int | None:
-        """活动文件最后一个可解析事件的 seq；尾行损坏时回退扫描前值。"""
+        """活动文件最后一个可解析事件的 seq；尾行损坏时回退扫描前值。
+
+        **缓存**（R4）：size 与缓存一致 → 直接复用 last_seq，不再全文读；
+        size 变了（外部追加/手改/截断）→ 重扫并刷新缓存。
+        """
         if not self.path.exists():
             return None
+        key = _lock_key(self.path)
+        try:
+            size = self.path.stat().st_size
+        except OSError:
+            return None
+        cached = _SEQ_CACHE.get(key)
+        if cached is not None and cached[1] == size:
+            return cached[0]
         try:
             lines = self.path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -92,6 +122,8 @@ class EventLog:
             if isinstance(seq, int) and not isinstance(seq, bool):
                 last_seq = seq
                 break
+        if last_seq is not None:
+            _SEQ_CACHE[key] = (last_seq, size)
         return last_seq
 
     # ------------------------------------------------------------------ 读
@@ -162,11 +194,19 @@ class EventLog:
         with _lock_for(self.path):
             if not self.path.exists():
                 return None
+            size = self.path.stat().st_size
+            # R4：缓存提示——size 未变时 seq 即事件行数（坏行只会让真实行数更多）。
+            # seq 与字节数都低于阈值 → 跳过一次全文件行数统计；代价：极端「坏行堆积」
+            # 场景下轮转会推迟（软阈值，裁定见 ledger），正确性不受影响。
+            cached = _SEQ_CACHE.get(_lock_key(self.path))
+            if (cached is not None and cached[1] == size
+                    and cached[0] < constants.EVENTS_ROTATE_LINES
+                    and size < constants.EVENTS_ROTATE_BYTES):
+                return None
             lines = 0
             with open(self.path, encoding="utf-8") as f:
                 for _ in f:
                     lines += 1
-            size = self.path.stat().st_size
             if lines < constants.EVENTS_ROTATE_LINES and size < constants.EVENTS_ROTATE_BYTES:
                 return None
             yyyymm = datetime.now(UTC).strftime("%Y%m")
@@ -179,4 +219,5 @@ class EventLog:
             with open(self.path, "rb") as f_in, gzip.open(archive, "wb") as f_out:
                 f_out.writelines(f_in)
             self.path.unlink()
+            _SEQ_CACHE.pop(_lock_key(self.path), None)  # 活动文件已删，缓存作废
             return archive
