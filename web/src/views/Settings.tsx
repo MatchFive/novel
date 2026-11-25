@@ -267,7 +267,7 @@ export function Settings() {
             checked={webVerify}
             onChange={(e) => setWebVerify(e.target.checked)}
           />
-          校验 HTTPS 证书
+          允许联网检索（总开关：web_verify——关掉则 web_search 一律回绝，零 HTTP）
         </label>
       </section>
 

@@ -627,3 +627,14 @@ def test_config_search_unknown_field_raises(tmp_path):
     path.write_text('[search]\napi_ky = "typo"\n', encoding="utf-8")
     with pytest.raises(ValueError):
         load_settings(global_path=path)
+
+
+async def test_minimax_api_alias_dispatches_to_minimax_endpoint(tmp_path):
+    """provider 别名（2026-11-26 连通性实测发现）：用户按 kimi_api 命名习惯填
+    minimax_api → 必须归到 minimax 端点（否则 404 https://api.minimax.cn/tools/search）。"""
+    settings = SearchSettings(provider="minimax_api", base_url="https://api.test")
+    svc, _llm, calls = make_service(settings, [], [minimax_results()], tmp_path=tmp_path)
+    results = await svc.search("测试查询")
+    assert results
+    assert str(calls[0].url) == "https://api.test/v1/coding_plan/search"
+    assert json.loads(calls[0].content) == {"q": "测试查询"}

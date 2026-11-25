@@ -432,7 +432,9 @@ class WebSearchService:
             return []
         s = self._settings
         base = s.base_url.rstrip("/")
-        if s.provider == "minimax":
+        # provider 别名归一（2026-11-26 实测）：用户按 kimi_api 命名习惯填 minimax_api
+        # 会落到 kimi 端点 404——minimax_api ≡ minimax。
+        if s.provider in ("minimax", "minimax_api"):
             url = f"{base}/v1/coding_plan/search"
             payload = {"q": text}
             raw = await self._post(url, payload)
