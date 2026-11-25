@@ -224,10 +224,13 @@ async def stream_collected(llm: OpenAICompatClient, *, model: str, temperature: 
                     exc = converted
             # 空聚合/截断空 → 恰好一次扩额；api/timeout 等其余分类不重试
             if attempt == 1 and exc.kind in ("starved", "empty"):
+                # T7：重试前先把本轮已到账 usage 入账——starved 首轮可能烧了几万
+                # token（docstring 声称「usage 跨尝试累计」，旧实现 continue 前漏记）
+                usage = usage_add(usage, state.usage)
                 max_tokens = _escalate(max_tokens, kind=exc.kind)
                 continue
             reason = {"starved": "truncated", "empty": "empty"}.get(exc.kind, f"api:{exc.kind}")
-            return "", usage, reason
+            return "", usage_add(usage, state.usage), reason
         finally:
             # 熔断/早停/异常都得关：级联关闭底层 SDK 流（finally 里不 await 会泄漏连接）
             await gen.aclose()

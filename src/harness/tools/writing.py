@@ -101,7 +101,6 @@ from harness.writing.context import (
 )
 from harness.writing.flavor import FlavorReport, detect
 from harness.writing.pure import (
-    LENGTH_LONG_FACTOR,
     LENGTH_SHORT_FACTOR,
     REPORT_ONLY_TYPES,
     TAIL_BEAT,
@@ -540,10 +539,9 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
         issues = list(issues) + [_length_issue(True, words, target)]
     elif words > cap:
         # P41：超硬顶 → blocking（length_over ∈ FULL_REWRITE_TYPES，整章压缩兜底）；
-        # 压不下来 → ⑦ 终检判未成功。偏长但未超顶仍只上报（原 report-only 语义）。
+        # 压不下来 → ⑦ 终检判未成功。cap ≤ 1.6×目标恒成立 → 「偏长未超顶」区间不存在
+        # （W7：原 report-only elif 是死分支，已删）。
         issues = list(issues) + [_length_over_issue(words, target, cap)]
-    elif words > int(target * LENGTH_LONG_FACTOR):
-        issues = list(issues) + [_length_issue(False, words, target)]
     # 降门槛：只有逻辑类问题算「没过」；ai_flavor/length 只上报（REPORT_ONLY_TYPES）
     blocking = [i for i in issues if i.get("type") not in REPORT_ONLY_TYPES]
     pass_review = not blocking
@@ -599,18 +597,24 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
                 emit=emit, doc=doc, materials=ctx.materials, body=body,
                 spans=spans, blocking=blocking, issues=issues,
                 target_words=target, meter=meter)
-        if new_body != body:  # 文本变更 → 重走 detect/落盘/快照 + chapter_revised
-            body = new_body
-            report = detect(body)
-            words = count_words(body)
-            meta["word_count"] = words
-            if new_spans:
-                meta["beat_spans"] = {"sha": content_sha(body), "spans": new_spans}
-            else:
-                meta.pop("beat_spans", None)
-            doc.meta = meta
-            doc.body = body
-            store.write_chapter(doc)
+        if new_body != body or revise_count:
+            # W4：门不能只看「文本变了没」——revise 跑了且复审清零 blocking 但正文没变
+            # （复审 temp 0.2 随机清零）时，快照/pass_review/verdict 必须照更，
+            # 否则快照永停 pass_review=False/revise_count=0，verdict 报「未通过」
+            # 但章照置 done（P5 消费方数据源失真）。detect/落盘/重提取只在文本变了才重跑。
+            text_changed = new_body != body
+            if text_changed:
+                body = new_body
+                report = detect(body)
+                words = count_words(body)
+                meta["word_count"] = words
+                if new_spans:
+                    meta["beat_spans"] = {"sha": content_sha(body), "spans": new_spans}
+                else:
+                    meta.pop("beat_spans", None)
+                doc.meta = meta
+                doc.body = body
+                store.write_chapter(doc)
             snapshot.update(pass_review=not re_blocking, issues=re_issues,
                             revise_count=revise_count, flavor_score=report.score,
                             flavor_items=_flavor_items(report), at=_utcnow())
@@ -618,14 +622,17 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
             emit("chapter_revised",
                  {"seq": seq, "revise_count": revise_count, "words": words,
                   "pass_review": not re_blocking, "flavor_score": report.score})
-            # 裁定 2：改写后自动重提取（先清后建幂等，复用同一调用点）
-            result = await _extract_memory(store=store, mem=mem, roster=roster, llm=llm,
-                                           prompts=prompts, settings=settings, seq=seq)
-            meter.add(result.usage)
-            if reextract_failed(result.text):
-                notes.append("记忆提取失败")
+            if text_changed:
+                # 裁定 2：改写后自动重提取（先清后建幂等，复用同一调用点）
+                result = await _extract_memory(store=store, mem=mem, roster=roster, llm=llm,
+                                               prompts=prompts, settings=settings, seq=seq)
+                meter.add(result.usage)
+                if reextract_failed(result.text):
+                    notes.append("记忆提取失败")
             # 复审结论翻正 verdict 口径（与落库快照同）：末行如实显示「通过」
-            pass_review, blocking = not re_blocking, re_blocking
+            # W5：issues 同步换成复审后的——⑥ deaify 的 flavor_quotes 才不会漏掉
+            # 复审新判出的 ai_flavor 引文（旧代码传修订前旧 issues，双信号失效一半）
+            pass_review, blocking, issues = not re_blocking, re_blocking, re_issues
 
     # ---------------- ⑥ deaify 调用点：pass / revise 两路径统一执行 ----------------
     # seed 状态图 deaify 对每章都跑（审核通过的章照样去味）；触发判定（report.serious）
@@ -664,6 +671,10 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
     # ---------------- ⑥.5 P41 章长硬顶终检：压缩后仍超顶 → 未成功，不置 done ----------------
     # ⑤ 整章压缩 + ⑥ 去味都跑完后字数仍超 length_cap → 本章判未成功：留 status="writing"
     # 半成品（L2 语义：下次 run 捡起来重做），绝不让超标章标 done 被幂等门永远跳过。
+    # W6 设计取舍（2026-11-24 缺陷复审裁定）：chapter_done 事件与失败稿记忆提取都在
+    # 本终检**之前**——over_length 失败章的 memory/索引在重做前的窗口期会被其它章检索到。
+    # 接受理由：重做幂等（重提取先清后建），窗口期短；把事件改名/后置会打断
+    # 「每章恰一次 chapter_done」的既有消费契约，代价大于收益（见 ledger）。
     if words > length_cap(target):
         usage_all = usage_add(usage_all, meter.total)
         _refresh_corpus_paths(store, index, seq)

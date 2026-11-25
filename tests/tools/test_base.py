@@ -321,3 +321,34 @@ def test_registry_reexports_base_names():
     assert reg_tr is ToolResult
     assert reg_ua is usage_add
     assert reg_emit is EmitFn
+
+
+# ------------------------------------------------------------------ T7（2026-11-24 缺陷复审）
+
+async def test_stream_collected_starved_retry_keeps_first_attempt_usage():
+    """T7：starved 扩额重试不得丢弃首轮已到账 usage——docstring 声称「usage 跨尝试
+    累计」，旧实现 continue 前不 usage_add → starved 首轮几万 token 漏记，预算账失真。"""
+    from harness.llm.client import LLMError
+    from harness.tools.base import stream_collected
+
+    class StubLLM:
+        def __init__(self):
+            self.calls = 0
+
+        async def _stream_pieces(self, messages, *, model, temperature, max_tokens,
+                                 thinking, include_usage, state):
+            self.calls += 1
+            if self.calls == 1:
+                state.usage = CompletionUsage(prompt_tokens=100, completion_tokens=50)
+                raise LLMError("被截断", kind="starved")
+            state.usage = CompletionUsage(prompt_tokens=120, completion_tokens=60)
+            yield "正文"
+
+        def _reraise(self, exc):
+            raise exc
+
+    llm = StubLLM()
+    text, usage, reason = await stream_collected(
+        llm, model="m", temperature=0.5, max_tokens=8192, system="s", prompt="p")
+    assert text == "正文" and reason == "" and llm.calls == 2
+    assert usage == CompletionUsage(prompt_tokens=220, completion_tokens=110)

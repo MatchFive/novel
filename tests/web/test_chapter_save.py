@@ -123,3 +123,42 @@ def test_put_bad_frontmatter_409(tmp_path, client, settings, pid):
     resp = client.put(f"/api/project/{pid}/chapters/1", json={"body": "新正文"})
 
     assert resp.status_code == 409
+
+
+# ------------------------------------------------------------------ T5（2026-11-24 缺陷复审）
+
+def test_store_cached_per_project_and_shared_with_session(client, settings, pid):
+    """T5：每请求新建 ProjectStore → 文件锁（**实例属性**）零互斥——必须按项目缓存
+    同一实例，且 _session 与路由依赖共用（run 写章与 PUT 才有互斥可言）。"""
+    resp = client.get(f"/api/project/{pid}/chapters")
+    assert resp.status_code == 200
+    stores = client.app.state.stores
+    assert pid in stores
+    first = stores[pid]
+    client.get(f"/api/project/{pid}/chapters")
+    assert client.app.state.stores[pid] is first            # 跨请求同一实例
+    # 触发会话创建（未配置 provider → 409，但会话已建）——session 必须复用同一 store
+    client.post(f"/api/project/{pid}/characters/draft",
+                json={"name": "x", "role_type": "supporting"})
+    sess = client.app.state.sessions.get(pid)
+    assert sess is not None and sess.store is first
+
+
+def test_put_chapter_409_while_run_alive(tmp_path, client, settings, pid, monkeypatch):
+    """T5：run 写第 N 章（删旧写新）时 PUT 同 seq → 旧文件复活、同 seq 两文件并存——
+    兄弟路由（task/fix/resume）都有 alive 409 守卫，PUT chapters 补上。"""
+    root = settings.library_root / pid
+    _write_chapter(root, "0001-first.md", (
+        "---\n"
+        "seq: 1\n"
+        "title: 开篇\n"
+        "status: draft\n"
+        "word_count: 10\n"
+        "---\n"
+        "\n"
+        "旧正文\n"
+    ))
+    monkeypatch.setattr(client.app.state.runner, "alive", lambda: True)
+    resp = client.put(f"/api/project/{pid}/chapters/1", json={"body": "新正文"})
+    assert resp.status_code == 409
+    assert "旧正文" in (root / "chapters" / "0001-first.md").read_text(encoding="utf-8")

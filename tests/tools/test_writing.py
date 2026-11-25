@@ -1386,3 +1386,92 @@ def test_deaify_call_passes_length_cap():
 
     src = inspect.getsource(writing)
     assert "max_words=length_cap(target)" in src
+
+
+# ------------------------------------------------------------------ W4/W5/W7（2026-11-24 缺陷复审）
+
+def _blocking_review_router(state):
+    """初审给 1 条 blocking（logic/rewrite 类）；复审通过。revise/deaify 由测试 monkeypatch。"""
+    issue = {"type": "logic", "fix_kind": "rewrite", "quote": "甲沿着山道",
+             "issue": "节奏拖沓", "suggestion": "加快"}
+
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream"):
+            assert "【任务】" in prompt and "只写" in prompt
+            return {"chunks": draft_chunks(), "usage": U(5, 10)}
+        if "【待审正文】" in prompt:
+            state["review"] += 1
+            if state["review"] == 1:
+                return json.dumps({"pass": False, "issues": [issue]},
+                                  ensure_ascii=False), U(3, 4)
+            return REVIEW_PASS, U(3, 4)
+        if "【资源目录（可挑选的内容）】" in prompt:
+            return SELECT_OK, U(1, 2)
+        if "你是小说记忆整理员" in prompt:
+            return EXTRACT_OK, U(2, 3)
+        raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
+    return router
+
+
+async def test_revise_unchanged_text_still_updates_snapshot_and_verdict(store, make_llm,
+                                                                        monkeypatch):
+    """W4：revise 跑了（revise_count≥1）且复审清零 blocking，但**正文没变** →
+    快照/pass_review/verdict 必须照更——旧门 `if new_body != body:` 让快照永停
+    pass_review=False/revise_count=0，verdict 报「未通过」但章照置 done（数据源失真）。"""
+    import harness.writing.revise as revise_mod
+
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
+    state = {"review": 0}
+    llm, _calls = make_llm(_blocking_review_router(state))
+
+    async def fake_revise(**kwargs):
+        # 复审 temp 0.2 随机清零 blocking，正文一字未动
+        return kwargs["body"], kwargs["spans"], 1, [], []
+
+    monkeypatch.setattr(revise_mod, "revise_until_converged", fake_revise)
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
+    snap = json.loads((store.root / ".harness" / "review" / "1.json")
+                      .read_text(encoding="utf-8"))
+    assert snap["pass_review"] is True and snap["revise_count"] == 1
+    assert "审核通过" in result.text and "未通过" not in result.text
+    assert store.read_chapter(1).meta["status"] == "done"
+
+
+async def test_deaify_uses_post_revise_issues_for_flavor_quotes(store, make_llm, monkeypatch):
+    """W5：deaify 的 flavor_quotes 必须用**复审后** issues——复审新判出的 ai_flavor
+    引文（初审没有）不得被丢（旧代码传修订前旧 issues，双信号在 revise 路径失效一半）。"""
+    import harness.writing.revise as revise_mod
+
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
+    state = {"review": 0}
+    llm, _calls = make_llm(_blocking_review_router(state))
+    new_issue = {"type": "ai_flavor", "quote": "复审新判的引文", "issue": "腔调", "suggestion": "删"}
+
+    async def fake_revise(**kwargs):
+        return kwargs["body"], kwargs["spans"], 1, [], [new_issue]
+
+    captured = {}
+
+    async def fake_deaify(**kwargs):
+        captured["quotes"] = kwargs["flavor_quotes"]
+        return False
+
+    monkeypatch.setattr(revise_mod, "revise_until_converged", fake_revise)
+    monkeypatch.setattr(revise_mod, "deaify_if_needed", fake_deaify)
+    collector = Collector()
+    await run_tool(store, llm, collector, {"plot_id": "1-1"})
+    assert captured["quotes"] == ["复审新判的引文"]
+
+
+def test_dead_long_branch_removed():
+    """W7 钉：cap ≤ 1.6×目标 恒成立 → 「偏长未超顶只上报」elif 是**死分支**（P41 后
+    不可达），必须删除——注释描述死路径误导维护。"""
+    import inspect
+
+    from harness.tools import writing
+    from harness.writing import revise
+
+    assert "LENGTH_LONG_FACTOR" not in inspect.getsource(writing)
+    assert "LENGTH_LONG_FACTOR" not in inspect.getsource(revise)

@@ -355,3 +355,31 @@ async def test_registry_handler_refuses_inside_running_loop(store, make_llm):
                         prompts=PromptLoader(home_dir=store.root), settings=make_settings())
     with pytest.raises(RuntimeError, match="await"):
         reg.execute("master_plan", {"vol": 1}, allowed=frozenset({"master_plan"}))
+
+
+# ------------------------------------------------------------------ T9（2026-11-24 缺陷复审）
+
+async def test_master_plan_non_llm_error_skips_only_that_volume(store, make_llm, monkeypatch):
+    """T9：「单卷失败只跳过」对**非 LLMError** 也要成立——某卷 render/读盘抛错
+    （PromptRenderError/UnicodeDecodeError 等）不得经 gather 取消全部在飞卷整体 raise。"""
+    import harness.tools.plots as plots_mod
+
+    store.upsert_arcs([{"vol": 2, "title": "卷乙", "goal": "g", "summary": "s",
+                        "conflict": "c", "resolution": "r"}])
+    real = plots_mod.plan_plots_vars
+
+    def boom(store_, *, arc, **kw):
+        if arc["vol"] == 2:
+            raise RuntimeError("render boom")
+        return real(store_, arc=arc, **kw)
+
+    monkeypatch.setattr(plots_mod, "plan_plots_vars", boom)
+
+    def router(body):
+        return route_by_title(body, {"卷甲": payload(plot("开端"))})
+
+    llm, _calls = make_llm(router)
+    collector = Collector()
+    result = await run_tool(store, llm, collector)
+    assert [p["title"] for p in store.read_plots(1)] == ["开端"]   # 好卷照常落库
+    assert "第2卷：未成功" in result.text

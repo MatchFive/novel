@@ -134,8 +134,19 @@ def _project_info(project_id: str, settings: Settings) -> ProjectInfo:
     raise HTTPException(status_code=404, detail=f"未知项目: {project_id}")
 
 
-def _store(project_id: str, settings: Settings = _SETTINGS_DEP) -> ProjectStore:
-    return ProjectStore(_project_info(project_id, settings).path)
+def _store(project_id: str, request: Request, settings: Settings = _SETTINGS_DEP) -> ProjectStore:
+    """按项目缓存的 ProjectStore（T5，2026-11-24 缺陷复审）。
+
+    ProjectStore 的文件锁是**实例属性**——每请求新建实例等于零互斥：run 写第 N 章
+    （删旧写新）时用户 PUT 同 seq → 旧文件复活、同 seq 两文件并存；两并发 PUT 交错
+    read-modify-write 互相覆盖。按项目缓存同一实例，与 ``_session`` 共用。
+    """
+    stores: dict[str, ProjectStore] = request.app.state.stores
+    store = stores.get(project_id)
+    if store is None:
+        store = stores.setdefault(project_id,
+                                  ProjectStore(_project_info(project_id, settings).path))
+    return store
 
 
 _STORE_DEP = Depends(_store)
@@ -152,6 +163,7 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
     app.state.heartbeat = heartbeat
     app.state.runner = AsyncRunner()
     app.state.sessions = {}  # {project_id: RunSession}——现建现缓存，复用 events/state 句柄
+    app.state.stores = {}    # {project_id: ProjectStore}——T5：按项目共享实例（文件锁互斥）
     # 终审 Finding ②：fix 在飞的项目集合——fix_issue 与 run/二次 fix 的审批卡共用
     # comp.ui 的 pending.md 单槽，fix 在飞时必须把起 run / 续跑 / 二次 fix 一律挡成 409，
     # 否则两个 waiter 共享一份 pending.answer → 静默错答。finally 里丢弃。
@@ -162,10 +174,14 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
         sess = app.state.sessions.get(project_id)
         if sess is None:
             info = _project_info(project_id, settings)
+            # T5：与路由依赖共用同一份 ProjectStore（文件锁是实例属性，各建各的 = 零互斥）
+            store = app.state.stores.get(project_id)
+            if store is None:
+                store = app.state.stores.setdefault(project_id, ProjectStore(info.path))
             # force_file_ui=True：web 会话的审批**强制文件协议**——服务端进程 stdin 是
             # TTY 时（Git Bash 终端直连 harness web）不走终端路径 EOF 秒取消，
             # pending.md 照常落地等 /approvals/answer（2026-11-18 验收 Critical ②）。
-            sess = RunSession(info, ProjectStore(info.path), settings, force_file_ui=True)
+            sess = RunSession(info, store, settings, force_file_ui=True)
             app.state.sessions[project_id] = sess
         return sess
 
@@ -243,8 +259,15 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
             raise HTTPException(status_code=404, detail=f"未知章节: {seq}") from None
 
     @api.put("/project/{project_id}/chapters/{seq}")
-    def put_chapter(seq: int, body: ChapterSaveBody, store: ProjectStore = _STORE_DEP) -> dict:
-        """正文编辑（Task 13）：只换正文段，写盘走 read 回来的 doc.path（§4.8 纪律）。"""
+    def put_chapter(seq: int, body: ChapterSaveBody, request: Request,
+                    store: ProjectStore = _STORE_DEP) -> dict:
+        """正文编辑（Task 13）：只换正文段，写盘走 read 回来的 doc.path（§4.8 纪律）。
+
+        T5：run 在跑 → 409——run 写章（删旧写新）与 PUT 交错会旧文件复活/同 seq 两文件
+        并存（兄弟路由 task/fix/resume 都有 alive 守卫，本条此前没有）。
+        """
+        if request.app.state.runner.alive():
+            return JSONResponse(status_code=409, content={"error": "busy"})
         try:
             doc = readers.save_chapter_body(store, seq, body.body)
         except FileNotFoundError:

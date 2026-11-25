@@ -49,7 +49,6 @@ from harness.writing.pure import (
     EDIT_LEN_PAD,
     FULL_REWRITE_TYPES,
     KEEP_BEAT_FACTOR,
-    LENGTH_LONG_FACTOR,
     LENGTH_SHORT_FACTOR,
     MAX_BEAT_REWRITES,
     MAX_REVISE,
@@ -325,10 +324,10 @@ async def _recheck(*, provider, llm, prompts, doc, materials, text: str,
     if words < int(target_words * LENGTH_SHORT_FACTOR):
         issues = list(issues) + [_length_issue(True, words, target_words)]
     elif words > cap:
-        # P41：超硬顶 → blocking（length_over），驱动下一轮整章压缩（同 writing.py ③）
+        # P41：超硬顶 → blocking（length_over），驱动下一轮整章压缩（同 writing.py ③）。
+        # cap ≤ 1.6×目标恒成立 → 「偏长未超顶」区间不存在（W7：原 report-only elif
+        # 是死分支，已删）。
         issues = list(issues) + [_length_over_issue(words, target_words, cap)]
-    elif words > int(target_words * LENGTH_LONG_FACTOR):
-        issues = list(issues) + [_length_issue(False, words, target_words)]
     return fixed, fixed_spans, issues
 
 

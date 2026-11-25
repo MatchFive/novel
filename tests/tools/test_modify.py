@@ -887,3 +887,33 @@ def test_world_bootstrap_prompt_shows_entry_format_when_empty(store, make_llm):
     reg2.execute("edit_by_command", {"instruction": "改世界观"},
                  allowed=frozenset({"edit_by_command"}))
     assert "【world.md 条目格式】" not in calls2[0]["messages"][-1]["content"]
+
+
+# ------------------------------------------------------------------ T8（2026-11-24 缺陷复审）
+
+def test_heal_claimed_only_after_final_rename(store, monkeypatch):
+    """T8：「已自愈」观测必须在**归位**成功后才记——旧实现第一趟 transit 成功即记，
+    第二趟归位失败时观测声称「已自愈」但实际停在 transit 号（此刻说谎）。"""
+    from harness.tools.modify import resequence_chapters
+
+    _resequence_setup(store)
+    real = MemoryStore.rename_chapter_seq
+    state = {"fail": True}
+
+    def always_fail(self, old, new):
+        if state["fail"]:
+            raise RuntimeError("boom")
+        return real(self, old, new)
+
+    monkeypatch.setattr(MemoryStore, "rename_chapter_seq", always_fail)
+    resequence_chapters(store, {})              # 造残留：记忆停在旧号且与章错位
+
+    def fail_final(self, old, new):
+        if new <= 2:                            # 归位趟（终号 1/2）失败；transit 号（≥3）放行
+            raise RuntimeError("boom")
+        return real(self, old, new)
+
+    state["fail"] = False
+    monkeypatch.setattr(MemoryStore, "rename_chapter_seq", fail_final)
+    out = resequence_chapters(store, {})
+    assert "已自愈" not in out                   # 归位没成 → 不得声称已自愈

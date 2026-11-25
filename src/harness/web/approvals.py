@@ -19,6 +19,7 @@ from harness.run.approval import (
     _CANCEL_MARKERS,
     InvalidAnswerError,
     PendingMissingError,
+    StaleRoundError,
     cancel_answer,
     parse_pending_md,
     write_answer,
@@ -27,10 +28,16 @@ from harness.store.project import ProjectStore
 
 
 class AnswerBody(BaseModel):
-    """POST approvals/answer：选项号列表（1 起）+ 可选备注；空列表 + 取消备注 = 取消。"""
+    """POST approvals/answer：选项号列表（1 起）+ 可选备注；空列表 + 取消备注 = 取消。
+
+    ``round``（T6）：客户端**所见**的审批轮次（GET pending 返回的机器头轮次）——
+    与当前 pending.md 不符 → 409（双击/两标签页跨轮时，第 N 轮的答案不得被服务端
+    盖上第 N+1 轮的轮次静默作答）。旧客户端不传 → 维持旧行为。
+    """
 
     indices: list[int] = []
     note: str = ""
+    round: str | None = None
 
 
 def _pending_path(store: ProjectStore) -> Path:
@@ -58,15 +65,16 @@ def register(router: APIRouter, store_dep) -> None:
         base = store.root / ".harness"
         try:
             if body.indices:
-                write_answer(base, indices=body.indices, note=body.note or None)
+                write_answer(base, indices=body.indices, note=body.note or None,
+                             expected_round=body.round)
             elif body.note.strip().casefold() in _CANCEL_MARKERS:
                 if not _pending_path(store).exists():
                     raise PendingMissingError(f"没有待审批的问题：{_pending_path(store)} 不存在")
-                cancel_answer(base)
+                cancel_answer(base, expected_round=body.round)
             else:
                 raise InvalidAnswerError("至少选择一个选项号")
         except InvalidAnswerError as exc:
             return JSONResponse(status_code=400, content={"error": str(exc)})
-        except PendingMissingError as exc:
+        except (PendingMissingError, StaleRoundError) as exc:
             return JSONResponse(status_code=409, content={"error": str(exc)})
         return {"ok": True}

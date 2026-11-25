@@ -614,11 +614,15 @@ def resequence_chapters(store: ProjectStore, args: dict) -> str:
         if not todo:
             return
         base = max([d.seq for d, _ in pairs] + mem.list_chapter_memories() + [0]) + 1
+        # T8：「已自愈」必须在**归位**成功后才记——第一趟 transit 成功就记的话，
+        # 第二趟归位失败时观测声称已自愈、实际停在 transit 号（观测此刻说谎）。
+        moved: list[tuple[ChapterDoc, int, int]] = []   # (doc, 原实际章号, transit 号)
         for i, (doc, actual) in enumerate(todo):
             if _rename_mem(actual, base + i):
+                moved.append((doc, actual, base + i))
+        for doc, actual, transit in moved:
+            if _rename_mem(transit, doc.seq):
                 healed.append(f"第{actual}章→第{doc.seq}章")
-        for i, (doc, _actual) in enumerate(todo):
-            _rename_mem(base + i, doc.seq)
 
     healed: list[str] = []
     _heal_phase()

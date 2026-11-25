@@ -67,6 +67,11 @@ class InvalidAnswerError(Exception):
     """答案非法（越界 / 单选多给 / 空选）。**绝不写** pending.answer；应答 API 映射 400。"""
 
 
+class StaleRoundError(Exception):
+    """客户端回传的轮次与当前 pending.md 不符（T6：双击/两标签页跨轮——第 N 轮的答案
+    到达时已是第 N+1 轮）。**绝不写** pending.answer；应答 API 映射 409。"""
+
+
 @dataclass
 class Choice:
     """一次审批选择：选中的选项下标（0 起）+ 可选自由文本备注。"""
@@ -263,12 +268,15 @@ def _atomic_write_text(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def write_answer(base: Path, *, indices: list[int], note: str | None = None) -> str:
+def write_answer(base: Path, *, indices: list[int], note: str | None = None,
+                 expected_round: str | None = None) -> str:
     """共享的 /answer 校验 + 写盘（repl 与 web 同一逻辑）。
 
     - pending.md 不存在 → raise :class:`PendingMissingError`（**不写字**，Review Focus #2）；
     - 取消走 :func:`cancel_answer`（写 ``"c"`` 行，复用 ``_CANCEL_MARKERS`` 语义）；
     - 越界 / 单选多给 → raise :class:`InvalidAnswerError`（**不写字**）；
+    - ``expected_round``（T6）：客户端回传**所见轮次**，与当前 pending.md 轮次不符 →
+      raise :class:`StaleRoundError`（**不写字**）——不传则维持旧行为（repl /answer）；
     - 合法 → 写 pending.answer（**协议 v2，B3**：首行 ``round:<本轮轮次>``——自动从
       pending.md 机器头抄；pending.md 是旧格式（无轮次）时写无轮次答案，waiter 会
       以「旧格式」拒收并在 pending.md 附注），其后选项号行、``备注:`` 行。
@@ -300,6 +308,7 @@ def write_answer(base: Path, *, indices: list[int], note: str | None = None) -> 
                 raise InvalidAnswerError(f"/answer 拒绝写入：本次是**单选**（共 {count} 个选项），"
                                          f"却给了 {len(nums)} 个选项号——见 {pending}")
     round_token = read_pending_round(text)
+    _check_expected_round(expected_round, round_token)
     lines = ([f"round:{round_token}"] if round_token else []) + [" ".join(nums)]
     if note:
         lines.append(f"备注:{note}")
@@ -307,11 +316,22 @@ def write_answer(base: Path, *, indices: list[int], note: str | None = None) -> 
     return f"已写入 pending.answer：{' '.join(nums)}" + (f"（备注：{note}）" if note else "")
 
 
-def cancel_answer(base: Path) -> str:
+def _check_expected_round(expected_round: str | None, round_token: str | None) -> None:
+    """T6：客户端回传的所见轮次与当前 pending.md 不符 → StaleRoundError（不写字）。
+
+    ``expected_round=None``（repl /answer、旧客户端）→ 不校验，维持旧行为。
+    """
+    if expected_round is not None and expected_round != (round_token or ""):
+        raise StaleRoundError(
+            "答案基于的审批轮次已过期（看到的问题已被新一轮替换）——请刷新后重新作答")
+
+
+def cancel_answer(base: Path, *, expected_round: str | None = None) -> str:
     """写 ``"c"`` 取消当前审批（``wait_for_answer`` 读到抛 :class:`ApprovalCancelled`）。
 
     **协议 v2（B3）**：pending.md 机器头有轮次时照抄进答案文件首行——迟到的取消
     同样不得杀掉**下一轮**的审批；无 pending.md / 旧格式 → 裸 ``c``（现状语义）。
+    ``expected_round``（T6）：同 :func:`write_answer`，不符 → :class:`StaleRoundError`。
     """
     base = Path(base)
     pending = base / "pending.md"
@@ -321,6 +341,7 @@ def cancel_answer(base: Path) -> str:
             round_token = read_pending_round(pending.read_text(encoding="utf-8"))
         except OSError:
             round_token = None
+    _check_expected_round(expected_round, round_token)
     lines = ([f"round:{round_token}"] if round_token else []) + ["c"]
     _atomic_write_text(base / "pending.answer", "\n".join(lines) + "\n")
     return "已写入 pending.answer：c（取消）"

@@ -177,37 +177,47 @@ async def master_plan(store: ProjectStore, llm: OpenAICompatClient, prompts: Pro
     checklist = await asyncio.to_thread(stage_checklist_block, store.root, "outline")
 
     async def _plan_one(arc: dict) -> tuple[object | None, CompletionUsage | None, str]:
-        """单卷：渲染（instruction 可经 args 覆盖）→ with_shrink 两轮 → (data, usage, reason)。"""
-        variables = plan_plots_vars(store, arc=arc, arcs_planned=arcs_planned,
-                                    characters=characters)
-        if instruction:
-            variables["instruction"] = instruction
-        # 范围块**追加在最终 instruction 之后**（P11 裁定 4）：agent 的 args.instruction
-        # 会**整体替换** instruction 变量 → 范围是**约束**不是建议，不能被覆盖掉。
-        if scope_block:
-            variables["instruction"] = (
-                f"{variables['instruction']}\n\n{scope_block}" if variables["instruction"]
-                else scope_block)
-        base_prompt = insert_before_output_section(
-            prompts.render("task.auto_plan_plots", **variables), checklist) \
-            + skill_injection(store.root, "task.auto_plan_plots")
+        """单卷：渲染（instruction 可经 args 覆盖）→ with_shrink 两轮 → (data, usage, reason)。
+
+        **任何异常只跳过本卷**（T9，2026-11-24 缺陷复审）：非 LLMError（render 的
+        PromptRenderError、read_world 的 UnicodeDecodeError 等）若放任穿出，gather
+        会取消全部在飞卷整体 raise，与「单卷失败只跳过」的口径矛盾。
+        CancelledError 是 BaseException，不被吞。
+        """
         state: dict = {"usage": None, "reason": ""}
+        try:
+            variables = plan_plots_vars(store, arc=arc, arcs_planned=arcs_planned,
+                                        characters=characters)
+            if instruction:
+                variables["instruction"] = instruction
+            # 范围块**追加在最终 instruction 之后**（P11 裁定 4）：agent 的 args.instruction
+            # 会**整体替换** instruction 变量 → 范围是**约束**不是建议，不能被覆盖掉。
+            if scope_block:
+                variables["instruction"] = (
+                    f"{variables['instruction']}\n\n{scope_block}" if variables["instruction"]
+                    else scope_block)
+            base_prompt = insert_before_output_section(
+                prompts.render("task.auto_plan_plots", **variables), checklist) \
+                + skill_injection(store.root, "task.auto_plan_plots")
 
-        async def _run(note_suffix: str) -> object | None:
-            prompt = base_prompt + note_suffix
-            value, usage, reason = await complete_structured(
-                llm, model=provider.pro, temperature=0.5,
-                max_tokens=resolve_max_tokens(len(prompt)), prompt=prompt,
-                extract=_extract_plots)
-            state["usage"] = usage_add(state["usage"], usage)  # 两轮都记账，重试不丢
-            state["reason"] = reason
-            return value
+            async def _run(note_suffix: str) -> object | None:
+                prompt = base_prompt + note_suffix
+                value, usage, reason = await complete_structured(
+                    llm, model=provider.pro, temperature=0.5,
+                    max_tokens=resolve_max_tokens(len(prompt)), prompt=prompt,
+                    extract=_extract_plots)
+                state["usage"] = usage_add(state["usage"], usage)  # 两轮都记账，重试不丢
+                state["reason"] = reason
+                return value
 
-        async with sem:
-            data = await with_shrink(_run, note=_PLOT_SHRINK_NOTE, valid=_valid_plots)
-        if data is None:
-            return None, state["usage"], state["reason"] or "bad_json"
-        return data, state["usage"], ""
+            async with sem:
+                data = await with_shrink(_run, note=_PLOT_SHRINK_NOTE, valid=_valid_plots)
+            if data is None:
+                return None, state["usage"], state["reason"] or "bad_json"
+            return data, state["usage"], ""
+        except Exception as exc:  # T9：单卷失败只跳过，不拖垮整批（CancelledError 是 BaseException，不被吞）
+            log.warning("master_plan 第%s卷异常（跳过本卷）", arc.get("vol"), exc_info=True)
+            return None, state["usage"], f"api:{type(exc).__name__}"
 
     results = await asyncio.gather(*(_plan_one(a) for a in todo))
 

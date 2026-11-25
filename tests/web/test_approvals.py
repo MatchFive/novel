@@ -160,3 +160,40 @@ def test_sse_emits_approval_cleared(client, fx):
     frames = _collect(fx, until=until)
     _name, data = next(_parse(f) for f in frames if _parse(f)[0] == "approval_cleared")
     assert data == {}
+
+
+# ------------------------------------------------------------------ T6（2026-11-24 缺陷复审）
+
+def test_answer_stale_round_409(client, fx):
+    """T6：客户端回传**所见轮次**，与当前 pending.md 轮次不符（双击/两标签页跨轮）→
+    409——不得被服务端盖上**当前**轮次按新选项数校验通过（用户没见过的问题被静默作答）。"""
+    pending_path = fx.root / ".harness" / "pending.md"
+    pending_path.write_text(
+        _render_pending("改吗？", ["改", "不改"], multi=False, round="b" * 16),
+        encoding="utf-8")
+    resp = client.post(_url(fx, "answer"),
+                       json={"indices": [1], "note": "", "round": "a" * 16})
+    assert resp.status_code == 409
+    assert not (fx.root / ".harness" / "pending.answer").exists()   # 绝不写字
+
+
+def test_answer_matching_round_ok(client, fx):
+    """回传轮次与当前一致 → 200，答案首行盖该轮次（协议 v2 不变）。"""
+    tok = "c" * 16
+    (fx.root / ".harness" / "pending.md").write_text(
+        _render_pending("改吗？", ["改", "不改"], multi=False, round=tok), encoding="utf-8")
+    resp = client.post(_url(fx, "answer"), json={"indices": [2], "note": "", "round": tok})
+    assert resp.status_code == 200
+    lines = (fx.root / ".harness" / "pending.answer").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == f"round:{tok}" and lines[1] == "2"
+
+
+def test_cancel_stale_round_409(client, fx):
+    """T6 同根因：取消路径同样不得跨轮——回传轮次不符 → 409，不写 'c'。"""
+    (fx.root / ".harness" / "pending.md").write_text(
+        _render_pending("改吗？", ["改", "不改"], multi=False, round="b" * 16),
+        encoding="utf-8")
+    resp = client.post(_url(fx, "answer"),
+                       json={"indices": [], "note": "取消", "round": "a" * 16})
+    assert resp.status_code == 409
+    assert not (fx.root / ".harness" / "pending.answer").exists()
