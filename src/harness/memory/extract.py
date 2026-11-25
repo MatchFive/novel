@@ -74,9 +74,14 @@ def _extract_obj(text: str) -> object | None:
 
 
 def _sanitize(value):
-    """写入侧消毒（裁定 2）：钉死分隔符；/｜换安全字符（; / |），深走 dict/list。"""
+    """写入侧消毒（裁定 2）：钉死分隔符；/｜/全角括号换安全字符（; / | / ()），深走 dict/list。
+
+    D1：全角括号（）是章记忆行式格式的结构分隔符（事件行注记段、承诺行尾注），
+    值里留全角括号会把摘要截断、注记段污染——与；｜ 同款换半角。
+    """
     if isinstance(value, str):
-        return value.replace("；", ";").replace("｜", "|")
+        return (value.replace("；", ";").replace("｜", "|")
+                .replace("（", "(").replace("）", ")"))
     if isinstance(value, list):
         return [_sanitize(item) for item in value]
     if isinstance(value, dict):

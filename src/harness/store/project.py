@@ -53,6 +53,18 @@ def validate_character_name(name: str) -> str:
     return text
 
 
+def _as_seq(value, fallback: int) -> int:
+    """front-matter 的 seq → int；非数字（手写章 ``seq: 三``）回退文件名前缀章号。
+
+    D4：``int()`` 的 ValueError 会穿出 ``list_chapters(on_error=...)`` 的容错——
+    文件名前缀才是定位键，meta seq 坏掉不该拖垮整个列表。
+    """
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
 @dataclass
 class ChapterDoc:
     """一章：front-matter meta（必含 seq/title/status）+ 正文。
@@ -97,7 +109,10 @@ class ProjectStore:
 
     def _write(self, path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        # D5：显式 newline="\n"——Windows 文本模式会把内容里的 \n 翻成 \r\n，
+        # 内容自带 \r\n 时落盘成 \r\r\n（读回每个 \r\n 多一个幻影空行）；
+        # 与 snapshot.py 的显式 newline="\n" 口径一致（全仓 md 落 LF）。
+        path.write_text(text, encoding="utf-8", newline="\n")
 
     # ------------------------------------------------------------------ 章
 
@@ -148,7 +163,8 @@ class ProjectStore:
         if not files:
             raise FileNotFoundError(f"chapters/{seq:04d}-*.md 不存在")
         meta, body = split_file(files[0])
-        return ChapterDoc(seq=int(meta.get("seq", seq)), meta=meta, body=body, path=files[0])
+        return ChapterDoc(seq=_as_seq(meta.get("seq"), seq), meta=meta, body=body,
+                          path=files[0])
 
     def write_chapter(self, doc: ChapterDoc) -> Path:
         title = str(doc.meta.get("title") or doc.seq)
@@ -181,11 +197,15 @@ class ProjectStore:
                         raise
                     on_error(path, exc)
                     continue
-                docs.append(ChapterDoc(seq=int(meta.get("seq", int(m.group(1)))),
+                docs.append(ChapterDoc(seq=_as_seq(meta.get("seq"), int(m.group(1))),
                                        meta=meta, body=body, path=path))
         return sorted(docs, key=lambda d: d.seq)
 
     # ---------------------------------------------------------------- 世界观
+
+    #: D2：空摘要的显式占位——渲染固定四段（标题/重要度/摘要/正文），摘要为空时
+    #: 首非空段会被解析侧当成摘要（summary/content 互换）。占位行解析时认回空摘要。
+    _EMPTY_SUMMARY_MARK = "<!-- 空摘要 -->"
 
     @staticmethod
     def _render_world_entry(entry: dict) -> str:
@@ -196,7 +216,7 @@ class ProjectStore:
             f"### {entry['title']}",
             f"- 重要度：{importance}",
             "",
-            summary,
+            summary or ProjectStore._EMPTY_SUMMARY_MARK,
             "",
             content,
         ])
@@ -234,8 +254,14 @@ class ProjectStore:
                 while i < n and not lines[i].startswith(("# ", "## ", "### ")):
                     i += 1
                 blocks.append(("entry", category, title, lines[start:i]))
-            else:  # 游离行（不应出现）：并入前缀，重写时保留
-                prefix.append(line)
+            else:  # 游离行：文件头部的并入前缀；**中部**（已有块之后）原位置保留（D10：
+                if blocks:  # 并入前缀会在任何 upsert 后把它搬到文件开头，位置丢失）
+                    if blocks[-1][0] == "free":
+                        blocks[-1][1].append(line)   # 连续游离行并成一块，渲染不加空行
+                    else:
+                        blocks.append(("free", [line]))
+                else:
+                    prefix.append(line)
                 i += 1
         return "\n".join(prefix).rstrip("\n"), blocks
 
@@ -268,7 +294,7 @@ class ProjectStore:
             if m:
                 importance = m.group(1).strip() or "中"
                 body_lines = body_lines[1:]
-        # 首段 = 摘要，其余 = 正文
+        # 首段 = 摘要，其余 = 正文（D2：显式空摘要占位认回 ""，不与正文互换）
         paragraphs: list[list[str]] = [[]]
         for line in body_lines:
             if line.strip() == "":
@@ -277,8 +303,13 @@ class ProjectStore:
             else:
                 paragraphs[-1].append(line)
         paragraphs = [p for p in paragraphs if p]
-        summary = "\n".join(paragraphs[0]).strip() if paragraphs else ""
-        content = "\n\n".join("\n".join(p) for p in paragraphs[1:])
+        if paragraphs and paragraphs[0] == [ProjectStore._EMPTY_SUMMARY_MARK]:
+            paragraphs = paragraphs[1:]
+            summary = ""
+            content = "\n\n".join("\n".join(p) for p in paragraphs)
+        else:
+            summary = "\n".join(paragraphs[0]).strip() if paragraphs else ""
+            content = "\n\n".join("\n".join(p) for p in paragraphs[1:])
         return {"title": title, "category": category, "summary": summary,
                 "content": content, "importance": importance}
 
@@ -596,16 +627,16 @@ class ProjectStore:
             stripped = line.strip()
             if not stripped:
                 continue
+            if line.startswith("  "):  # 多行值的续行（D3：先判续行——续行形似状态行/KV
+                if last_key is not None:  # 不得劫持 status 或另起键值对）
+                    extra[last_key] += "\n" + stripped
+                elif free:
+                    free[-1] += "\n" + stripped
+                continue
             m = _STATUS.match(stripped)
             if m:
                 status = m.group(1).strip() or "planned"
                 last_key = None
-                continue
-            if line.startswith("  "):  # 多行值的续行
-                if last_key is not None:
-                    extra[last_key] += "\n" + stripped
-                elif free:
-                    free[-1] += "\n" + stripped
                 continue
             kv = _KV.match(stripped)
             if kv:

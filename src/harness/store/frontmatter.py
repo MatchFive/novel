@@ -61,6 +61,9 @@ def split_document(text: str) -> tuple[dict, str]:
     以 `---` 第一行起头的按 front-matter 解析；否则返回 ({}, 全文)。
     body = 结束 `---` 之后第一个非空行起的全部内容（保留原文，不做内部处理）。
     """
+    # D9：UTF-8 BOM（Windows 记事本存 md 默认带）——不剥掉会让 `---` 失认，
+    # front-matter 整份静默丢失（meta 全丢不报错）
+    text = text.removeprefix("﻿")
     lines = text.split("\n")
     if lines[0].strip() != "---":
         return {}, text

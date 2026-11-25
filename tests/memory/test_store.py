@@ -235,3 +235,39 @@ def test_rename_chapter_seq_collision_fails_loudly(store):
         store.rename_chapter_seq(1, 2)
     # 两个文件原样未动
     assert store.list_chapter_memories() == [1, 2]
+
+
+# ------------------------------------------------------------------ D1/D8（2026-11-24 缺陷复审）
+
+def test_event_summary_fullwidth_parens_roundtrip(store):
+    """D1：摘要含全角括号（）→ 行式往返不得截断/污染注记段。"""
+    layers = {"events": [{"title": "离别", "summary": "他离开了（再也没有回来）",
+                          "location": "村口", "time_marker": "清晨",
+                          "characters": ["甲"]}]}
+    store.write_chapter_memory(1, "题", layers)
+    got = store.read_chapter_memory(1)
+    ev = got["events"][0]
+    assert ev["summary"] == "他离开了（再也没有回来）"
+    assert ev["location"] == "村口" and ev["time_marker"] == "清晨"
+    assert ev["characters"] == ["甲"]
+
+
+def test_cevent_quotes_containing_corner_bracket_roundtrip(store):
+    """D1 同类：台词含 」→ 往返不得截断。"""
+    layers = {"character_events": [{"character": "甲", "summary": "他喊了一嗓子",
+                                    "quotes": "他说「走」然后走了"}]}
+    store.write_chapter_memory(1, "题", layers)
+    got = store.read_chapter_memory(1)
+    assert got["character_events"][0]["quotes"] == "他说「走」然后走了"
+
+
+def test_promise_non_numeric_due_omitted(store):
+    """D8：due 非数字 → 不落「到期第0章」（落盘即与「无到期」混同）。"""
+    layers = {"promise_updates": [{"kind": "promise", "content": "三年之约",
+                                   "by_character": "甲", "status": "open",
+                                   "resolution": "", "due": "soon"}]}
+    store.write_chapter_memory(1, "题", layers)
+    text = (store.root / "memory" / "0001.md").read_text(encoding="utf-8")
+    assert "到期" not in text
+    got = store.read_chapter_memory(1)
+    assert got["promise_updates"][0]["due"] is None

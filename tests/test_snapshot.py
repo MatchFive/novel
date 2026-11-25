@@ -136,3 +136,28 @@ def test_auto_snapshot_without_detail_has_no_paren(tmp_path):
     (root / "world.md").write_text("# w\n", encoding="utf-8")
     auto_snapshot(root, "手动快照")
     assert _git(root, "log", "-1", "--pretty=%s") == "harness 快照：手动快照"
+
+
+# ------------------------------------------------------------------ D7（2026-11-24 缺陷复审）
+
+def test_auto_snapshot_inside_parent_repo_inits_own_repo(tmp_path):
+    """D7：项目放在任何 git 仓库子目录 → 必须在项目内 init 自己的仓库——
+    否则 ``git add -A`` 作用于整个父仓库，把用户无关文件全部 commit 进去。"""
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    _git(parent, "init")
+    (parent / "unrelated.txt").write_text("用户的无关文件", encoding="utf-8")
+    _git(parent, "add", "-A")
+    _git(parent, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "父仓库初始")
+    head_before = _git(parent, "rev-parse", "HEAD")
+
+    proj = parent / "novels" / "某书"
+    proj.mkdir(parents=True)
+    (proj / "chapters").mkdir()
+    (proj / "chapters" / "0001-题.md").write_text("正文", encoding="utf-8")
+
+    commit = auto_snapshot(proj, "定稿", "第1章")
+    assert commit is not None
+    assert (proj / ".git").is_dir()                    # 自己的仓库（嵌套）
+    assert _git(parent, "rev-parse", "HEAD") == head_before   # 父仓库零新提交
+    assert _git(parent, "status", "--porcelain") != ""        # 无关文件仍未被提交

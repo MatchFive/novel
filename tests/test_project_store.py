@@ -139,3 +139,71 @@ def test_list_characters_aliases_scalar_not_split(store):
         "---\nname: 陆昭\nrole_type: protagonist\naliases: 昭哥\n---\n\n# 陆昭\n", encoding="utf-8")
     cards = store.list_characters()
     assert cards == [{"name": "陆昭", "role_type": "protagonist", "aliases": ["昭哥"]}]
+
+
+# ------------------------------------------------------------------ 2026-11-24 缺陷复审（D2-D5/D9/D10）
+
+def test_world_entry_empty_summary_roundtrip(store):
+    """D2：空摘要+有正文的世界条目往返后 summary/content 不得互换。"""
+    store.upsert_world_entries([{"title": "剑宗", "category": "势力",
+                                 "summary": "", "content": "天下第一剑宗"}])
+    got = store.read_world()
+    assert got[0]["summary"] == ""
+    assert got[0]["content"] == "天下第一剑宗"
+
+
+def test_plot_multiline_value_status_like_continuation(store):
+    """D3：情节多行值的续行形似状态行（- 状态: done）→ 不得劫持 status、不得截断该值。"""
+    store.upsert_plots(1, [{"seq": 1, "title": "夜袭", "status": "planned",
+                            "note": "第一行\n- 状态: done"}])
+    got = store.read_plots(1)
+    assert got[0]["status"] == "planned"
+    assert got[0]["note"] == "第一行\n- 状态: done"
+
+
+def test_list_chapters_tolerates_non_numeric_meta_seq(store):
+    """D4：front-matter seq 非数字（手写章 seq: 三）→ 回退文件名前缀章号，
+    int() ValueError 不得穿出 on_error 容错。"""
+    chapters = store.root / "chapters"
+    chapters.mkdir(parents=True, exist_ok=True)
+    (chapters / "0003-手写.md").write_text("---\nseq: 三\ntitle: 手写\n---\n正文",
+                                           encoding="utf-8")
+    docs = store.list_chapters(on_error=lambda p, e: None)
+    assert [d.seq for d in docs] == [3]
+    assert store.read_chapter(3).meta["title"] == "手写"
+
+
+def test_write_chapter_crlf_body_no_phantom_blank_lines(store):
+    """D5：正文含 \\r\\n 时写盘不得再做换行翻译（\\r\\n → \\r\\r\\n → 读回每个
+    \\r\\n 多一个空行，段落被悄悄加分隔）。"""
+    body = "第一段。\r\n\r\n第二段。"
+    store.write_chapter(ChapterDoc(seq=1, meta={"seq": 1, "title": "题", "status": "done"},
+                                   body=body))
+    raw = (store.root / "chapters" / "0001-题.md").read_bytes()
+    assert b"\r\r\n" not in raw
+    # 读回按通用换行归一为 \n——关键是**不多出**幻影空行
+    assert store.read_chapter(1).body == "第一段。\n\n第二段。"
+
+
+def test_split_document_tolerates_utf8_bom(store):
+    """D9：UTF-8 BOM 不得让 front-matter 静默失认（Windows 记事本存 md 默认带 BOM）。"""
+    chapters = store.root / "chapters"
+    chapters.mkdir(parents=True, exist_ok=True)
+    (chapters / "0001-题.md").write_bytes(
+        "﻿---\nseq: 1\ntitle: 题\n---\n正文".encode())
+    got = store.read_chapter(1)
+    assert got.meta["title"] == "题"
+    assert got.body == "正文"
+
+
+def test_world_midfile_h1_stays_in_place(store):
+    """D10：world.md 中部的 `# ` 行在任何 upsert 后不得被搬到文件开头。"""
+    store.upsert_world_entries([{"title": "地理", "category": "地理", "summary": "s"}])
+    world = store.root / "world.md"
+    text = world.read_text(encoding="utf-8")
+    world.write_text(text + "\n# 手注：以下待整理\n", encoding="utf-8")
+    store.upsert_world_entries([{"title": "势力", "category": "势力", "summary": "s"}])
+    lines = world.read_text(encoding="utf-8").split("\n")
+    h1 = next(i for i, ln in enumerate(lines) if ln.startswith("# 手注"))
+    first_cat = next(i for i, ln in enumerate(lines) if ln.startswith("## "))
+    assert h1 > first_cat          # 留在中部，未被搬到开头

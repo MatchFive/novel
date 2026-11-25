@@ -43,8 +43,11 @@ log = logging.getLogger("memory.store")
 
 _MEMORY_NAME = re.compile(r"^(\d{4})\.md$")
 _HEADER = re.compile(r"^# 第(\d+)章记忆《(.*?)》\s*$")
-_EVENT_LINE = re.compile(r"^- \[全知\] (.*?) — (.*?)（(.*)）$")
-_CEVENT_LINE = re.compile(r"^- (.*?)（逐字：「(.*?)」(.*)）$")
+# D1：摘要/台词段用**贪婪**匹配到行尾最后一个分隔符——值里含全角括号/」时
+# 非贪婪会在第一个分隔符处截断（摘要截短、注记段污染）。写入侧 _sanitize 已把
+# 值里的全角括号换半角（extract.py），本层是手写/未消毒路径的兜底。
+_EVENT_LINE = re.compile(r"^- \[全知\] (.*?) — (.*)（(.*)）$")
+_CEVENT_LINE = re.compile(r"^- (.*?)（逐字：「(.*)」(.*)）$")
 _INFO_LINE = re.compile(r"^- (.*?)：(.*?)（revealed_to：(.*?)；源自第(\d+)章(.*)）$")
 _KNOW_LINE = re.compile(r"^- (.*?) 知道「(.*?)」（第(\d+)章起）$")
 _PROMISE_LINE = re.compile(
@@ -117,7 +120,9 @@ class MemoryStore:
 
     def _write(self, path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        # D5：显式 newline="\n"——Windows 文本模式会把内容里的 \n 翻成 \r\n，
+        # 内容自带 \r\n 时落盘成 \r\r\n（读回每个 \r\n 多一个幻影空行）
+        path.write_text(text, encoding="utf-8", newline="\n")
 
     # -------------------------------------------------------------- 章记忆
 
@@ -194,8 +199,15 @@ class MemoryStore:
             by = _one_line(pu.get("by_character")).strip()
             status = _one_line(pu.get("status")).strip()
             resolution = _one_line(pu.get("resolution"))
+            # D8：due 非数字 → 不落「到期第0章」（0 与「无到期」混同）——归 None 处理
             due = pu.get("due")
-            due_seg = f"到期第{_as_int(due)}章；" if due not in (None, "") else ""
+            due_n: int | None = None
+            if due not in (None, ""):
+                try:
+                    due_n = int(due)
+                except (TypeError, ValueError):
+                    log.warning("承诺 due 非数字（%r），按无到期落盘", due)
+            due_seg = f"到期第{due_n}章；" if due_n else ""
             lines.append(f"- [{kind}] {content}——{by}（第{seq}章埋；{due_seg}"
                          f"状态 {status}；{resolution}）")
         lines += ["", "## 状态更新"]

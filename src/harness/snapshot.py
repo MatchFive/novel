@@ -37,13 +37,30 @@ def _git(root: Path, *args: str) -> str | None:
     return result.stdout.strip()
 
 
+def _own_repo_root(root: Path) -> bool:
+    """root **自己**是 git 仓库根（而非 merely 落在某个父仓库的工作树里）。
+
+    D7：``rev-parse --is-inside-work-tree`` 对父仓库子目录也为真——拿它当「有仓库」
+    判据时，``git add -A`` 作用于**整个父仓库工作树**，harness 快照会把用户无关
+    文件全部 commit 进父仓库。
+    """
+    toplevel = _git(root, "rev-parse", "--show-toplevel")
+    if toplevel is None:
+        return False
+    try:
+        return Path(toplevel).resolve() == Path(root).resolve()
+    except OSError:
+        return False
+
+
 def ensure_repo(root: Path) -> bool:
     """幂等初始化：git init（无仓库时）+ 写 .gitignore；返回是否有可用仓库。
 
     老项目首次 auto_snapshot 时惰性 init——create_project 也已挂上（新项目即仓库）。
+    落在父仓库里的项目会 init **自己的**嵌套仓库（D7：否则快照提交的是父仓库）。
     """
     root = Path(root)
-    if _git(root, "rev-parse", "--is-inside-work-tree") is None and _git(root, "init") is None:
+    if not _own_repo_root(root) and _git(root, "init") is None:
         return False
     ignore = root / ".gitignore"
     try:
@@ -62,7 +79,7 @@ def ensure_repo(root: Path) -> bool:
 def snapshot(root: Path, message: str) -> str | None:
     """``git add -A && git commit``；返回 commit hash；无变更/失败 → None。"""
     root = Path(root)
-    if _git(root, "rev-parse", "--is-inside-work-tree") is None:
+    if not _own_repo_root(root):   # D7：父仓库子目录 ≠ 有仓库（add -A 会提交整个父仓库）
         return None
     _git(root, "add", "-A")
     out = _git(root, "commit", "-m", message, "--no-verify")

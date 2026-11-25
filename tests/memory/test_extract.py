@@ -450,3 +450,12 @@ async def test_reextract_without_doc_keeps_seq_glob(mem, store, tmp_path):
     assert result.text == REEXTRACT_OK_TEXT
     assert "甲拔刀" in llm.calls[0]                        # 提的是盘上正文
     assert (mem.root / "memory" / "0001.md").exists()                  # 幂等
+
+
+def test_sanitize_fullwidth_parens():
+    """D1：写入侧消毒连全角括号一起换半角——行式格式里 （） 是结构分隔符，
+    值里留全角括号会把摘要截断/污染注记段（；｜ 同款处置）。"""
+    from harness.memory.extract import _sanitize
+
+    assert _sanitize("他离开了（再也没有回来）") == "他离开了(再也没有回来)"
+    assert _sanitize({"a": ["x（y）"]}) == {"a": ["x(y)"]}
