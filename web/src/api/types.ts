@@ -49,6 +49,8 @@ export interface ApprovalPendingData {
   options: string[];
   count: number;
   multi: boolean;
+  /** 机器头轮次（终审 #1）：所见轮次，应答时回传——跨轮（双击/两标签页）服务端 409。 */
+  round?: string | null;
 }
 
 // ---------------------------------------------------------------- 大纲

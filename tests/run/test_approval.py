@@ -721,3 +721,45 @@ def test_cancel_answer_atomic_old_answer_survives_write_failure(tmp_path, monkey
     with pytest.raises(OSError):
         cancel_answer(base)
     assert answer.read_text(encoding="utf-8") == "旧答案\n"
+
+
+# ------------------------------------------------------------------ 终审补强（2026-11-24 批次 Final review）
+
+def test_atomic_write_tmp_unique_per_thread(tmp_path, monkeypatch):
+    """终审 #2：_atomic_write_text 的 tmp 名必须带**线程 id**——FastAPI 同步路由在线程池
+    跑，同进程两个并发 POST /answer（双击场景）写同一个 tmp：A replace 落盘的是 B 的内容
+    （静默错答）、B replace FileNotFoundError（500）。issues.py 已带 ident，这里对齐。"""
+    import os
+    import threading
+    from pathlib import Path
+
+    from harness.run.approval import _atomic_write_text
+
+    seen = []
+    errors = []
+    real_replace = os.replace
+    # 同名目标并发 replace 在 Windows 上会 PermissionError——与本钉无关的目标级竞争，
+    # 用锁串行化 replace；tmp 名的唯一性（本钉的对象）仍由线程自然交错验证。
+    replace_lock = threading.Lock()
+
+    def spy(src, dst):
+        seen.append(Path(src).name)
+        with replace_lock:
+            return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+
+    def work():
+        try:
+            _atomic_write_text(tmp_path / "f.txt", "x")
+        except Exception as exc:  # noqa: BLE001 - 并发互踩的 PermissionError/FileNotFoundError 也算失守
+            errors.append(exc)
+
+    t1 = threading.Thread(target=work)
+    t2 = threading.Thread(target=work)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    assert not errors
+    assert len(set(seen)) == 2                 # 两个线程的 tmp 文件不得同名

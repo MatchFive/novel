@@ -142,7 +142,9 @@ def test_sse_emits_approval_pending(client, fx):
 
     frames = _collect(fx, until=until)
     _name, data = next(_parse(f) for f in frames if _parse(f)[0] == "approval_pending")
-    assert data == {"question": "改吗？", "options": ["改", "不改"], "count": 2, "multi": False}
+    # PENDING 无机器头轮次 → round=None（终审 #1：round 随 pending 一起暴露）
+    assert data == {"question": "改吗？", "options": ["改", "不改"], "count": 2,
+                    "multi": False, "round": None}
 
 
 def test_sse_emits_approval_cleared(client, fx):
@@ -197,3 +199,30 @@ def test_cancel_stale_round_409(client, fx):
                        json={"indices": [], "note": "取消", "round": "a" * 16})
     assert resp.status_code == 409
     assert not (fx.root / ".harness" / "pending.answer").exists()
+
+
+# ------------------------------------------------------------------ 终审补强（2026-11-24 批次 Final review）
+
+def test_pending_endpoint_exposes_round(client, fx):
+    """终审 #1：T6 的 round 校验必须有客户端可回传的来源——GET pending 必须暴露
+    机器头轮次（旧实现只返回 question/options/count/multi，前端无从回传 →
+    expected_round 恒 None，服务端保护在生产上是死代码）。"""
+    tok = "d" * 16
+    (fx.root / ".harness" / "pending.md").write_text(
+        _render_pending("改吗？", ["改", "不改"], multi=False, round=tok), encoding="utf-8")
+    resp = client.get(_url(fx, "pending"))
+    assert resp.status_code == 200
+    assert resp.json()["round"] == tok
+
+
+def test_answer_round_source_assertion():
+    """终审 #1 接线钉：前端 postAnswer 必须持有并回传所见轮次（409 时已由
+    ApprovalDialog 的 onConflict 刷新审批卡，链路闭环）。"""
+    from pathlib import Path as _P
+
+    src = (_P(__file__).parents[2] / "web" / "src" / "api" / "approvals.ts") \
+        .read_text(encoding="utf-8")
+    assert "round" in src.split("postAnswer", 1)[1]
+    dialog = (_P(__file__).parents[2] / "web" / "src" / "components" / "ApprovalDialog.tsx") \
+        .read_text(encoding="utf-8")
+    assert "pending.round" in dialog

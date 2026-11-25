@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -241,8 +242,10 @@ def parse_pending_md(text: str) -> dict | None:
             question_lines.append(stripped)
     if count and len(options) > count:
         options = options[len(options) - count:]
+    # 终审 #1（T6 闭环）：机器头轮次随 pending 一起暴露——web 前端持有它、应答时
+    # 回传（expected_round），跨轮（双击/两标签页）才拦得住。
     return {"question": "\n".join(question_lines), "options": options,
-            "count": count, "multi": multi}
+            "count": count, "multi": multi, "round": read_pending_round(text)}
 
 
 def _pending_option_count(text: str) -> int:
@@ -262,8 +265,12 @@ def _pending_option_count(text: str) -> int:
 def _atomic_write_text(path: Path, text: str) -> None:
     """tmp+replace 原子写（R5，2026-11-24 缺陷复审）：裸 write_text 写一半撞 waiter
     轮询 → 读到半截答案 → 「答案无效」冤枉附注永久留在 pending.md。
-    state/issues 都是 tmp+replace，这里补齐同一纪律。"""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    state/issues 都是 tmp+replace，这里补齐同一纪律。
+
+    tmp 名带 **pid + 线程 id**（终审 #2）：FastAPI 同步路由在线程池跑，同进程两个
+    并发 POST /answer（双击场景）写同一个 tmp → 一个 replace 落盘的是另一请求的
+    内容（静默错答）、另一个 replace FileNotFoundError（500）。"""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 

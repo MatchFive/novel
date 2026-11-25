@@ -62,7 +62,7 @@ export function ApprovalDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await postAnswer(projectId, selected, note);
+      await postAnswer(projectId, selected, note, pending.round ?? null);
       const labels = selected.map((i) => pending.options[i - 1] ?? String(i));
       onAnswered(labels, note);
     } catch (err) {
