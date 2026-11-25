@@ -54,7 +54,8 @@ def _web_main(argv: list[str]) -> int:
 
     from harness.web.app import create_app
 
-    app = create_app(settings)
+    # config_path 显式传给配置 API（PUT 写回 + 热重载用；与 load_settings 默认同源）
+    app = create_app(settings, config_path=Path.home() / ".harness" / "config.toml")
     if not args.no_browser:
         # uvicorn.run 阻塞：起服务后延迟开浏览器（server 绑定在毫秒级完成）。
         url = f"http://127.0.0.1:{args.port}"

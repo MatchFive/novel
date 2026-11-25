@@ -16,16 +16,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import tomllib
 from pathlib import Path
 from typing import Literal
 
+import tomli_w
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
 from harness.characters import carded_names, collect_candidates
-from harness.config import Settings
+from harness.config import TIERS, Settings, load_settings
 from harness.memory.store import MemoryStore
 from harness.projects import ProjectInfo, create_project, list_projects
 from harness.run.events import EventLog
@@ -152,13 +154,94 @@ def _store(project_id: str, request: Request, settings: Settings = _SETTINGS_DEP
 _STORE_DEP = Depends(_store)
 
 
+# ------------------------------------------------------------------ 配置 API（2026-11-25 用户拍板）
+
+class ProviderBody(BaseModel):
+    """一家 provider 的可编辑字段（api_key 明文往返——127.0.0.1 单用户本地应用）。"""
+
+    base_url: str
+    api_key: str
+    lite: str
+    standard: str
+    pro: str
+
+
+class ConfigBody(BaseModel):
+    """PUT /api/config：providers 整表 + 档位映射。library_root/[search] 不在 UI 范围，
+    写回时原样保留（见 _write_config）。"""
+
+    providers: dict[str, ProviderBody]
+    default_provider: str = ""
+    default_tier: str = "standard"
+    web_verify: bool = True
+    tier_provider: dict[str, str] = {}
+
+
+def _validate_config_body(body: ConfigBody) -> str | None:
+    """配置校验，返回错误文案（None = 通过）。fail fast 在写盘前。"""
+    for name, p in body.providers.items():
+        if not name.strip():
+            return "provider 名不能为空"
+        for field_name, value in (("base_url", p.base_url), ("api_key", p.api_key),
+                                  ("lite", p.lite), ("standard", p.standard), ("pro", p.pro)):
+            if not isinstance(value, str) or not value.strip():
+                return f"provider {name!r} 的 {field_name} 不能为空"
+    if body.providers and body.default_provider not in body.providers:
+        return f"default_provider {body.default_provider!r} 不在 providers 里"
+    if body.default_tier not in TIERS:
+        return f"default_tier 只许 {', '.join(TIERS)}"
+    for tier, name in body.tier_provider.items():
+        if tier not in TIERS:
+            return f"tier_provider 含未知档位 {tier!r}（只许 {', '.join(TIERS)}）"
+        if name not in body.providers:
+            return f"tier_provider[{tier}] = {name!r} 不在 providers 里"
+    return None
+
+
+def _write_config(path: Path, body: ConfigBody) -> None:
+    """写回全局 config.toml：整表替换已知键，**未知顶键与段原样保留**（用户手改的
+    library_root/[search]/自定义键不丢）。"""
+    try:
+        with path.open("rb") as f:
+            disk = tomllib.load(f)
+    except FileNotFoundError:
+        disk = {}
+    disk["providers"] = {name: p.model_dump() for name, p in body.providers.items()}
+    disk["tier_provider"] = dict(body.tier_provider)
+    disk["default_provider"] = body.default_provider
+    disk["default_tier"] = body.default_tier
+    disk["web_verify"] = body.web_verify
+    with path.open("wb") as f:
+        tomli_w.dump(disk, f)
+
+
+def _config_view(settings: Settings) -> dict:
+    """GET /api/config 的响应（api_key 明文——用户拍板：本地单用户应用）。"""
+    return {
+        "library_root": str(settings.library_root),
+        "providers": {name: {"base_url": p.base_url, "api_key": p.api_key,
+                             "lite": p.lite, "standard": p.standard, "pro": p.pro}
+                      for name, p in settings.providers.items()},
+        "tier_provider": dict(settings.tier_provider),
+        "default_provider": settings.default_provider,
+        "default_tier": settings.default_tier,
+        "web_verify": settings.web_verify,
+        "search_configured": settings.search is not None,
+    }
+
+
 # ------------------------------------------------------------------ app
 
 def create_app(settings: Settings, *, poll_interval: float = 0.5,
-               heartbeat: float = 25.0) -> FastAPI:
-    """建 FastAPI 应用；settings / runner / 会话缓存挂到 app.state。"""
+               heartbeat: float = 25.0, config_path: Path | None = None) -> FastAPI:
+    """建 FastAPI 应用；settings / runner / 会话缓存挂到 app.state。
+
+    ``config_path``（2026-11-25）：全局 config.toml 路径——配置 API（PUT）写回并
+    热重载用；None（嵌入/测试）时 PUT 如实 409。
+    """
     app = FastAPI(title="novel-harness", docs_url=None, redoc_url=None)
     app.state.settings = settings
+    app.state.config_path = Path(config_path) if config_path is not None else None
     app.state.poll_interval = poll_interval
     app.state.heartbeat = heartbeat
     app.state.runner = AsyncRunner()
@@ -190,6 +273,37 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
         return st.status if st is not None else None
 
     api = APIRouter(prefix="/api")
+
+    # ------------------------------------------------------------ 配置（2026-11-25 用户拍板）
+
+    @api.get("/config")
+    def get_config(request: Request) -> dict:
+        return _config_view(request.app.state.settings)
+
+    @api.put("/config")
+    def put_config(body: ConfigBody, request: Request) -> dict:
+        """整表写回全局 config.toml 并热重载：settings 换新 + 会话/项目缓存清空。
+
+        在飞 run 用旧配置跑到结束（components 已构建）；新 run 与新请求按新配置走。
+        未传 config_path（嵌入/测试）→ 409；校验失败 400 且不动文件。
+        """
+        path = request.app.state.config_path
+        if path is None:
+            return JSONResponse(status_code=409,
+                                content={"error": "config_path 未配置（非 harness web 启动）"})
+        if (err := _validate_config_body(body)) is not None:
+            return JSONResponse(status_code=400, content={"error": err})
+        try:
+            _write_config(Path(path), body)
+            settings = load_settings(global_path=Path(path))
+        except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+            return JSONResponse(status_code=400, content={"error": f"配置写回失败：{exc}"})
+        request.app.state.settings = settings
+        # 缓存清账：旧 settings 句柄的会话/共享 store 一律作废，下次请求按新配置重建
+        request.app.state.sessions.clear()
+        request.app.state.stores.clear()
+        request.app.state.fix_projects.clear()
+        return {"ok": True}
 
     # ------------------------------------------------------------ 书架
 
