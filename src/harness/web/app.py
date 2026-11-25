@@ -319,6 +319,48 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
         info = create_project(Path(root), body.title.strip())
         return {"id": info.path.name, "title": info.title}
 
+    @api.delete("/projects/{project_id}")
+    def delete_project(project_id: str, request: Request) -> dict:
+        """删除项目（2026-11-25 用户拍板）：整目录物理删除——**不可恢复**的 destructive
+        操作由前端确认卡负责拦手滑；这里只守运行态：run 在飞 → 409 busy（正写着要被
+        删的目录）。删后清 sessions/stores/fix_projects 缓存，下次请求不再撞旧句柄。"""
+        settings = request.app.state.settings
+        info = _project_info(project_id, settings)      # 404 先行（未知项目不动刀）
+        if request.app.state.runner.alive():
+            return JSONResponse(status_code=409, content={"error": "busy"})
+        import shutil
+        try:
+            shutil.rmtree(info.path)
+        except OSError as exc:
+            return JSONResponse(status_code=500, content={"error": f"删除失败：{exc}"})
+        request.app.state.sessions.pop(project_id, None)
+        request.app.state.stores.pop(project_id, None)
+        request.app.state.fix_projects.discard(project_id)
+        return {"ok": True}
+
+    @api.post("/projects/{project_id}/open_folder")
+    def open_project_folder(project_id: str, request: Request) -> dict:
+        """打开项目文件夹（2026-11-25 用户拍板）：os.startfile 拉起系统文件管理器。
+
+        路径来自项目注册表（_project_info 按名匹配）——**无任意路径打开面**。
+        本机单用户应用（127.0.0.1 无鉴权）下这是刻意能力，不是疏漏。
+        """
+        import os
+        import subprocess
+        import sys
+
+        info = _project_info(project_id, request.app.state.settings)   # 404 先行
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(str(info.path))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(info.path)])
+            else:
+                subprocess.Popen(["xdg-open", str(info.path)])
+        except OSError as exc:
+            return JSONResponse(status_code=500, content={"error": f"打开失败：{exc}"})
+        return {"ok": True}
+
     # ------------------------------------------------------------ 项目 state
 
     @api.get("/project/{project_id}/state")
