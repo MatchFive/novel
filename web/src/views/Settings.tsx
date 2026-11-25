@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { fetchConfig, saveConfig } from "../api/config";
-import type { ConfigBody, HarnessConfig, ProviderEntry } from "../api/config";
+import type { ConfigBody, HarnessConfig, ProviderEntry, SearchEntry } from "../api/config";
 import { ApiError } from "../api/client";
 
 const TIERS = ["lite", "standard", "pro"] as const;
@@ -25,6 +25,15 @@ const EMPTY_PROVIDER: ProviderEntry = {
   pro: "",
 };
 
+const EMPTY_SEARCH: SearchEntry = {
+  provider: "kimi_api",
+  base_url: "https://api.moonshot.cn/v1",
+  api_key: "",
+  limit: 5,
+  timeout_seconds: 15,
+  followup_rounds: 2,
+};
+
 /** 编辑态：行顺序保留（TOML 写回顺序即展示顺序），key 独立字段允许改名。 */
 interface ProviderRow {
   key: string;
@@ -39,6 +48,8 @@ export function Settings() {
   });
   const [defaultTier, setDefaultTier] = useState<Tier>("standard");
   const [webVerify, setWebVerify] = useState(true);
+  const [searchEnabled, setSearchEnabled] = useState(false);
+  const [search, setSearch] = useState<SearchEntry>({ ...EMPTY_SEARCH });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -63,6 +74,8 @@ export function Settings() {
             : "standard",
         );
         setWebVerify(cfg.web_verify);
+        setSearchEnabled(cfg.search !== null);
+        if (cfg.search) setSearch({ ...EMPTY_SEARCH, ...cfg.search });
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -95,12 +108,19 @@ export function Settings() {
       if (!tierProvider[tier]) return `档位 ${tier} 必须选择 provider（三档各自必填）`;
       tier_provider[tier] = tierProvider[tier];
     }
+    if (searchEnabled) {
+      if (!search.provider.trim()) return "search 的 provider 不能为空";
+      if (!search.base_url.trim()) return "search 的 base_url 不能为空";
+      if (!search.api_key.trim()) return "search 的 api_key 不能为空（不配请关掉联网检索）";
+      if (search.limit < 1) return "search 的 limit 必须 ≥ 1";
+    }
     return {
       providers,
       default_provider: tierProvider.standard,
       default_tier: defaultTier,
       web_verify: webVerify,
       tier_provider,
+      search: searchEnabled ? { ...search } : null,
     };
   }
 
@@ -249,6 +269,74 @@ export function Settings() {
           />
           校验 HTTPS 证书
         </label>
+      </section>
+
+      <section className="settings-section">
+        <h3>联网检索（web_search 联网核查）</h3>
+        <label className="tier-row tier-verify">
+          <input
+            type="checkbox"
+            checked={searchEnabled}
+            onChange={(e) => setSearchEnabled(e.target.checked)}
+          />
+          启用联网检索（关掉则 web_search 明确回绝，不会凭记忆编造）
+        </label>
+        {searchEnabled && (
+          <div className="search-grid">
+            <label>
+              provider
+              <input
+                value={search.provider}
+                onChange={(e) => setSearch((s) => ({ ...s, provider: e.target.value }))}
+              />
+            </label>
+            <label>
+              base_url
+              <input
+                value={search.base_url}
+                onChange={(e) => setSearch((s) => ({ ...s, base_url: e.target.value }))}
+              />
+            </label>
+            <label>
+              api_key
+              <input
+                value={search.api_key}
+                onChange={(e) => setSearch((s) => ({ ...s, api_key: e.target.value }))}
+              />
+            </label>
+            <label>
+              单问检索条数
+              <input
+                type="number"
+                min={1}
+                value={search.limit}
+                onChange={(e) => setSearch((s) => ({ ...s, limit: Number(e.target.value) }))}
+              />
+            </label>
+            <label>
+              超时（秒）
+              <input
+                type="number"
+                min={1}
+                value={search.timeout_seconds}
+                onChange={(e) =>
+                  setSearch((s) => ({ ...s, timeout_seconds: Number(e.target.value) }))
+                }
+              />
+            </label>
+            <label>
+              追问核实轮数
+              <input
+                type="number"
+                min={0}
+                value={search.followup_rounds}
+                onChange={(e) =>
+                  setSearch((s) => ({ ...s, followup_rounds: Number(e.target.value) }))
+                }
+              />
+            </label>
+          </div>
+        )}
       </section>
 
       <div className="settings-actions">

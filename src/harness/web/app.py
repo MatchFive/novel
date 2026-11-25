@@ -172,15 +172,31 @@ class ProviderBody(BaseModel):
     pro: str
 
 
+class SearchBody(BaseModel):
+    """``[search]`` 联网检索段（设置视图 2026-11-26 补 UI；api_key 明文往返同 providers）。"""
+
+    provider: str
+    base_url: str
+    api_key: str
+    limit: int = 5
+    timeout_seconds: int = 15
+    followup_rounds: int = 2
+
+
 class ConfigBody(BaseModel):
-    """PUT /api/config：providers 整表 + 档位映射。library_root/[search] 不在 UI 范围，
-    写回时原样保留（见 _write_config）。"""
+    """PUT /api/config：providers 整表 + 档位映射。library_root 不在 UI 范围，
+    写回时原样保留（见 _write_config）。
+
+    ``search`` 三态（model_fields_set 区分，2026-11-26）：**未提供** = 磁盘原段
+    保留；**显式 null** = 删 [search] 段；**对象** = 整段写入。
+    """
 
     providers: dict[str, ProviderBody]
     default_provider: str = ""
     default_tier: str = "standard"
     web_verify: bool = True
     tier_provider: dict[str, str] = {}
+    search: SearchBody | None = None
 
 
 def _validate_config_body(body: ConfigBody) -> str | None:
@@ -201,12 +217,19 @@ def _validate_config_body(body: ConfigBody) -> str | None:
             return f"tier_provider 含未知档位 {tier!r}（只许 {', '.join(TIERS)}）"
         if name not in body.providers:
             return f"tier_provider[{tier}] = {name!r} 不在 providers 里"
+    if body.search is not None:
+        for field_name in ("provider", "base_url", "api_key"):
+            if not getattr(body.search, field_name).strip():
+                return f"search 的 {field_name} 不能为空"
+        if body.search.limit < 1:
+            return "search 的 limit 必须 ≥ 1"
     return None
 
 
 def _write_config(path: Path, body: ConfigBody) -> None:
     """写回全局 config.toml：整表替换已知键，**未知顶键与段原样保留**（用户手改的
-    library_root/[search]/自定义键不丢）。"""
+    library_root/自定义键不丢）。[search] 按三态处理：未提供保留 / 显式 null 删段 /
+    对象整段写入（见 ConfigBody docstring）。"""
     try:
         with path.open("rb") as f:
             disk = tomllib.load(f)
@@ -217,6 +240,11 @@ def _write_config(path: Path, body: ConfigBody) -> None:
     disk["default_provider"] = body.default_provider
     disk["default_tier"] = body.default_tier
     disk["web_verify"] = body.web_verify
+    if "search" in body.model_fields_set:
+        if body.search is None:
+            disk.pop("search", None)
+        else:
+            disk["search"] = body.search.model_dump()
     with path.open("wb") as f:
         tomli_w.dump(disk, f)
 
@@ -233,6 +261,10 @@ def _config_view(settings: Settings) -> dict:
         "default_tier": settings.default_tier,
         "web_verify": settings.web_verify,
         "search_configured": settings.search is not None,
+        "search": ({"provider": s.provider, "base_url": s.base_url, "api_key": s.api_key,
+                    "limit": s.limit, "timeout_seconds": s.timeout_seconds,
+                    "followup_rounds": s.followup_rounds}
+                   if (s := settings.search) else None),
     }
 
 

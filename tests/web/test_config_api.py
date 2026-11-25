@@ -138,3 +138,61 @@ def test_put_without_config_path_409(tmp_path):
         "default_provider": "a",
     })
     assert resp.status_code == 409
+
+
+def test_get_config_returns_search_section(tmp_path):
+    """GET 返回 [search] 段原文（2026-11-26 设置视图补联网检索配置）。"""
+    client, _cfg, _novels = _make_client(tmp_path, toml_text=(
+        'library_root = "/tmp/x"\n'
+        '[search]\nprovider = "kimi_api"\nbase_url = "https://api.moonshot.cn/v1"\n'
+        'api_key = "sk-search"\nlimit = 5\ntimeout_seconds = 15\nfollowup_rounds = 2\n'
+    ))
+    body = client.get("/api/config").json()
+    assert body["search_configured"] is True
+    assert body["search"]["provider"] == "kimi_api"
+    assert body["search"]["api_key"] == "sk-search"
+    assert body["search"]["limit"] == 5
+    # 未配置时如实 null
+    client2, _c2, _n2 = _make_client(tmp_path)
+    assert client2.get("/api/config").json()["search"] is None
+
+
+def test_put_search_write_and_explicit_null_removes(tmp_path):
+    """PUT search：对象=整段写入；显式 null=删 [search] 段；未提供=保留（见 roundtrip 测试）。"""
+    novels = tmp_path / "novels"
+    novels.mkdir(parents=True, exist_ok=True)
+    client, _cfg, _novels = _make_client(tmp_path, toml_text=(
+        f'library_root = "{novels.as_posix()}"\n'
+        '[search]\nprovider = "old"\nbase_url = "https://old"\napi_key = "ko"\n'
+    ))
+    base = {
+        "providers": {"a": {"base_url": "https://a", "api_key": "k",
+                            "lite": "l", "standard": "s", "pro": "p"}},
+        "default_provider": "a",
+    }
+    # 对象 → 写入并生效
+    resp = client.put("/api/config", json={**base, "search": {
+        "provider": "kimi_api", "base_url": "https://api.moonshot.cn/v1",
+        "api_key": "sk-new", "limit": 8, "timeout_seconds": 20, "followup_rounds": 0}})
+    assert resp.status_code == 200
+    assert client.get("/api/config").json()["search"]["api_key"] == "sk-new"
+    assert client.app.state.settings.search.followup_rounds == 0  # 热重载生效
+    # 显式 null → 删段
+    resp = client.put("/api/config", json={**base, "search": None})
+    assert resp.status_code == 200
+    got = client.get("/api/config").json()
+    assert got["search"] is None and got["search_configured"] is False
+
+
+def test_put_search_invalid_400_and_file_untouched(tmp_path):
+    """search 缺字段 → 400 且不动文件（与 providers 同闸）。"""
+    client, cfg, _novels = _make_client(tmp_path)
+    before = cfg.read_text(encoding="utf-8")
+    resp = client.put("/api/config", json={
+        "providers": {"a": {"base_url": "https://a", "api_key": "k",
+                            "lite": "l", "standard": "s", "pro": "p"}},
+        "default_provider": "a",
+        "search": {"provider": "kimi_api", "base_url": "https://x", "api_key": "  "},
+    })
+    assert resp.status_code == 400 and "search" in resp.json()["error"]
+    assert cfg.read_text(encoding="utf-8") == before

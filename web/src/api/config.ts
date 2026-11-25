@@ -12,6 +12,16 @@ export interface ProviderEntry {
   pro: string;
 }
 
+/** ``[search]`` 联网检索段（api_key 明文往返同 providers；null = 未配置）。 */
+export interface SearchEntry {
+  provider: string;
+  base_url: string;
+  api_key: string;
+  limit: number;
+  timeout_seconds: number;
+  followup_rounds: number;
+}
+
 /** GET /api/config 的响应（api_key 明文回显）。 */
 export interface HarnessConfig {
   library_root: string;
@@ -21,15 +31,18 @@ export interface HarnessConfig {
   default_tier: string;
   web_verify: boolean;
   search_configured: boolean;
+  search: SearchEntry | null;
 }
 
-/** PUT /api/config 的请求体（library_root/[search] 后端写回时原样保留，不在 UI 范围）。 */
+/** PUT /api/config 的请求体（library_root 后端写回时原样保留，不在 UI 范围）。
+ * search 三态：未提供=保留 / null=删段 / 对象=整段写入——前端总是显式发送。 */
 export interface ConfigBody {
   providers: Record<string, ProviderEntry>;
   default_provider: string;
   default_tier: string;
   web_verify: boolean;
   tier_provider: Record<string, string>;
+  search: SearchEntry | null;
 }
 
 export function fetchConfig(): Promise<HarnessConfig> {
