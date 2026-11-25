@@ -90,6 +90,8 @@ _HELP = """可用命令：
   /stylecollect <路径> [--replace]  文风采集（C3）：样本文件 → 分片逐片 lite 标注 →
                归纳 .harness/skills/style/SKILL.md（项目 style skill，写作自动注入；
                片段落 .harness/style_fragments.json，默认追加，--replace 清零）
+  /quality     项目质量面板：聚合 review 快照/意见台账/chapter_done 事件——
+               通过率、修正轮数、AI 味分、记忆失败率、意见密度（纯读，零 LLM）
   /help        显示本帮助
   /quit        退出
 其他无前缀输入视为自然语言 brief，直接进入员工主循环。"""
@@ -385,6 +387,19 @@ def _cmd_prompteval(sess: RunSession, store: ProjectStore, arg: str) -> None:
     path = save_snapshot(store.root, results, model=comp.llm.provider.standard,
                          prompt_hashes=hashes)
     print(f"快照已写入 {path}（model={comp.llm.provider.standard}）")
+
+
+def _cmd_quality(sess: RunSession) -> None:
+    """项目级质量面板（2026-11-25）：聚合既有落库数据给生成质量度量——
+    审核通过率 / 修正轮数 / 去味 / AI 味分 / 记忆提取失败率 / 意见密度 / 字数。
+
+    纯读、零 LLM：review 快照 + issues 台账 + chapter_done 事件 + 章状态。
+    口径与数据源见 harness/quality.py docstring；无数据如实说，不粉饰。
+    """
+    from harness.quality import collect_quality, render_quality
+
+    for line in render_quality(collect_quality(sess.store)):
+        print(line)
 
 
 def _cmd_stylecollect(sess: RunSession, store: ProjectStore, arg: str) -> None:
@@ -1055,6 +1070,7 @@ def run_repl(project: ProjectInfo, store: ProjectStore, *, resume: bool = False,
         "/worldcore": lambda arg: _cmd_worldcore(sess, store, arg),
         "/prompteval": lambda arg: _cmd_prompteval(sess, store, arg),
         "/stylecollect": lambda arg: _cmd_stylecollect(sess, store, arg),
+        "/quality": lambda arg: _cmd_quality(sess),
         "/skill": lambda arg: _cmd_skill(sess, arg),
         "/answer": lambda arg: _cmd_answer(sess, arg),
         "/help": lambda arg: print(_HELP),
