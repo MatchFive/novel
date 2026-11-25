@@ -1442,3 +1442,143 @@ h4 {
   text-align: center;
   color: var(--muted);
 }
+
+
+/* ---------------------------------------------------------------- 设置视图 + 书架项目管理（2026-11-25） */
+
+.view-header h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.settings-meta {
+  margin: 0 0 16px;
+  font-size: 12px;
+}
+
+.settings-section {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+
+.settings-section h3 {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+
+.provider-row {
+  display: grid;
+  grid-template-columns: 120px 1fr 1fr;
+  gap: 8px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  align-items: end;
+}
+
+.provider-row:last-of-type {
+  border-bottom: none;
+}
+
+.provider-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.provider-row input {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.provider-row .provider-name input {
+  font-weight: 600;
+}
+
+.provider-remove {
+  color: #b04a4a;
+  align-self: end;
+}
+
+.settings-section > .btn-ghost {
+  margin-top: 10px;
+}
+
+.tier-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.tier-row select {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+  min-width: 160px;
+}
+
+.tier-verify input {
+  width: auto;
+}
+
+.settings-actions {
+  margin-top: 4px;
+}
+
+.settings-notice {
+  color: #3a7a4a;
+  font-size: 13px;
+  margin-top: 10px;
+}
+
+.book-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.book-row .book-item {
+  flex: 1;
+  margin-bottom: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.book-action {
+  flex-shrink: 0;
+}
+
+.book-action.danger {
+  color: #b04a4a;
+}
+
+.btn-primary.danger {
+  background: #b04a4a;
+}
+
+.book-confirm {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 2px 0 10px;
+  padding: 8px 12px;
+  border: 1px solid #d9a0a0;
+  border-radius: 6px;
+  background: #fdf3f3;
+  font-size: 13px;
+}
+
+.book-confirm span {
+  flex: 1;
+  min-width: 200px;
+}

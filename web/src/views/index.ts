@@ -8,6 +8,7 @@ import { Prose } from "./Prose";
 import { Characters } from "./Characters";
 import { Memory } from "./Memory";
 import { Issues } from "./Issues";
+import { Settings } from "./Settings";
 
 export type ViewKey =
   | "events"
@@ -16,7 +17,8 @@ export type ViewKey =
   | "prose"
   | "characters"
   | "memory"
-  | "issues";
+  | "issues"
+  | "settings";
 
 export const VIEWS: Record<ViewKey, ComponentType> = {
   events: EventStream,
@@ -26,6 +28,7 @@ export const VIEWS: Record<ViewKey, ComponentType> = {
   characters: Characters,
   memory: Memory,
   issues: Issues,
+  settings: Settings,
 };
 
 export const VIEW_KEYS = Object.keys(VIEWS) as ViewKey[];

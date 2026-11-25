@@ -24,6 +24,7 @@ const NAV: NavItem[] = [
   { key: "characters", label: "角色", icon: "👤", count: (c) => c.characters_pending },
   { key: "memory", label: "记忆", icon: "🧠", count: (c) => c.memory },
   { key: "issues", label: "问题", icon: "🛠", count: (c) => c.issues_pending },
+  { key: "settings", label: "设置", icon: "⚙️", count: () => 0 },
 ];
 
 const STATUS_LABEL: Record<string, string> = {

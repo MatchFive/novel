@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, ApiError } from "./api/client";
+import { deleteProject, openProjectFolder } from "./api/projects";
 import type { ProjectRef, StateResponse } from "./api/types";
 import { SessionContext } from "./state/session";
 import type { Counts } from "./state/session";
@@ -150,6 +151,9 @@ export default function App() {
         })}
         onSelect={selectProject}
         onCreate={createProject}
+        onChanged={() => void loadProjects().catch((err) => {
+          setBookshelfError(err instanceof Error ? err.message : String(err));
+        })}
       />
     );
   }
@@ -188,6 +192,7 @@ function Bookshelf({
   onRetryLoad,
   onSelect,
   onCreate,
+  onChanged,
 }: {
   projects: ProjectRef[];
   hint: string | null;
@@ -195,8 +200,31 @@ function Bookshelf({
   onRetryLoad: () => void;
   onSelect: (id: string) => void;
   onCreate: (title: string) => void;
+  onChanged: () => void;
 }) {
   const [title, setTitle] = useState("");
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  async function remove(id: string) {
+    setActionError(null);
+    try {
+      await deleteProject(id);
+      setConfirmId(null);
+      onChanged();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? `删除失败：${err.message}` : String(err));
+    }
+  }
+
+  async function openFolder(id: string) {
+    setActionError(null);
+    try {
+      await openProjectFolder(id);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? `打开失败：${err.message}` : String(err));
+    }
+  }
 
   return (
     <div className="bookshelf-screen">
@@ -214,7 +242,42 @@ function Bookshelf({
           <ul className="bookshelf-list">
             {projects.map((p) => (
               <li key={p.id}>
-                <button className="book-item" onClick={() => onSelect(p.id)}>{p.title}</button>
+                <div className="book-row">
+                  <button className="book-item" onClick={() => onSelect(p.id)}>{p.title}</button>
+                  <button
+                    type="button"
+                    className="btn-ghost book-action"
+                    title="打开项目文件夹"
+                    onClick={() => void openFolder(p.id)}
+                  >
+                    打开文件夹
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost book-action danger"
+                    title="删除项目"
+                    onClick={() => setConfirmId(p.id)}
+                  >
+                    删除
+                  </button>
+                </div>
+                {confirmId === p.id && (
+                  <div className="book-confirm">
+                    <span>
+                      确认删除《{p.title}》？整个项目文件夹将被物理删除，不可恢复。
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-primary danger"
+                      onClick={() => void remove(p.id)}
+                    >
+                      确认删除
+                    </button>
+                    <button type="button" className="btn-ghost" onClick={() => setConfirmId(null)}>
+                      取消
+                    </button>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -237,6 +300,7 @@ function Bookshelf({
         </button>
       </form>
       {hint && <p className="error-text">{hint}</p>}
+      {actionError && <p className="error-text">{actionError}</p>}
     </div>
   );
 }
