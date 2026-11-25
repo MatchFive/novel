@@ -150,10 +150,33 @@ class OpenAICompatClient:
     _STREAM_TIMEOUT = 1800.0  # 流式长文生成契约超时
 
     def __init__(self, provider: ProviderConfig, *,
+                 tier_providers: dict[str, ProviderConfig] | None = None,
                  http_client: httpx.AsyncClient | None = None,
                  log_path: Path | None = None) -> None:
+        # tier_providers（2026-11-25 用户拍板：三档各自配 provider）：模型名 → 端点路由表。
+        # 同名模型冲突时后写覆盖（档位序 lite→standard→pro）；各档位独立 AsyncOpenAI
+        # **只在未注入 http_client 时**惰性创建——注入模式（测试/共享连接池）统一走主 client。
+        self._routes: dict[str, ProviderConfig] = {}
+        self._extra: dict[int, AsyncOpenAI] = {}   # id(cfg) → 惰性分端点 client
+        if tier_providers:
+            for tier in ("lite", "standard", "pro"):
+                cfg = tier_providers.get(tier)
+                if cfg is None:
+                    continue
+                for name in (cfg.lite, cfg.standard, cfg.pro):
+                    self._routes[name] = cfg
+            # 门面 provider：lite/standard/pro 逐档取映射 provider 的模型名——
+            # 全仓 `llm.provider.<tier>` 取模型名的调用点零改动继续工作。
+            primary = provider
+            provider = ProviderConfig(
+                base_url=primary.base_url, api_key=primary.api_key,
+                lite=tier_providers.get("lite", primary).lite,
+                standard=tier_providers.get("standard", primary).standard,
+                pro=tier_providers.get("pro", primary).pro,
+            )
         self._provider = provider
         self._log_path = Path(log_path) if log_path is not None else None
+        self._shared = http_client is not None
         self._client = AsyncOpenAI(
             base_url=provider.base_url,
             api_key=provider.api_key or "sk-placeholder",
@@ -161,6 +184,24 @@ class OpenAICompatClient:
             timeout=self._TIMEOUT,
             max_retries=0,  # 重试交给上层降级策略
         )
+
+    def _client_for(self, model: str) -> AsyncOpenAI:
+        """按模型名取 AsyncOpenAI 实例：映射表命中且未注入共享 client → 该端点的
+        独立 client（惰性建、复用）；否则主 client。"""
+        cfg = self._routes.get(model)
+        if cfg is None or self._shared:
+            return self._client
+        key = id(cfg)
+        client = self._extra.get(key)
+        if client is None:
+            client = AsyncOpenAI(
+                base_url=cfg.base_url,
+                api_key=cfg.api_key or "sk-placeholder",
+                timeout=self._TIMEOUT,
+                max_retries=0,
+            )
+            self._extra[key] = client
+        return client
 
     @property
     def provider(self) -> ProviderConfig:
@@ -174,6 +215,8 @@ class OpenAICompatClient:
         工具内拿到的注入 client 不得关闭（否则后续 step 决策调用会撞已关闭连接池）。
         """
         await self._client.close()
+        for client in self._extra.values():
+            await client.close()
 
     async def __aenter__(self) -> Self:
         return self
@@ -236,7 +279,7 @@ class OpenAICompatClient:
         finish_reason: str | None = None
         error: BaseException | None = None
         try:
-            resp = await self._client.chat.completions.create(
+            resp = await self._client_for(model).chat.completions.create(
                 **self._create_kwargs(model=model, messages=messages,
                                       temperature=temperature, max_tokens=max_tokens,
                                       thinking=thinking, stream=False,
@@ -283,7 +326,7 @@ class OpenAICompatClient:
                                      timeout=self._STREAM_TIMEOUT)
         if include_usage:
             kwargs["stream_options"] = {"include_usage": True}
-        stream = await self._client.chat.completions.create(**kwargs)
+        stream = await self._client_for(model).chat.completions.create(**kwargs)
         try:
             async for chunk in stream:
                 sdk_usage = getattr(chunk, "usage", None)

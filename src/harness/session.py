@@ -102,6 +102,7 @@ class RunSession:
         provider = self.settings.providers.get(self.settings.default_provider)
         if provider is None:
             return None
+        from harness.config import resolve_tier_providers
         from harness.llm.client import OpenAICompatClient
         from harness.prompts.loader import PromptLoader
         from harness.tools import readonly_registry, register_modify_tools, register_outline_tools
@@ -112,7 +113,9 @@ class RunSession:
         from harness.tools.plots import register_plot_tools
         from harness.tools.web import register_web_tools
 
-        llm = OpenAICompatClient(provider)
+        # 三档各自配 provider（2026-11-25 用户拍板）：tier_provider 缺档回落
+        # default_provider；配置写错 → resolve 抛 ValueError 点名缺失（fail loud）。
+        llm = OpenAICompatClient(provider, tier_providers=resolve_tier_providers(self.settings))
         prompts = PromptLoader(project_root=self.store.root)
         # 审批的文件模式落**项目根**（与 /answer 写 pending.answer 的位置一致，P14）
         ui = self.approval_ui()

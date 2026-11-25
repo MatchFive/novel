@@ -196,3 +196,78 @@ async def test_stream_empty_odd_finish_is_empty_not_api(chunks):
         await make_client(handler).stream_completion(
             [{"role": "user", "content": "hi"}], model="m")
     assert ei.value.kind == "empty"
+
+
+# ------------------------------------------------------------------ tier_provider 路由（2026-11-25 用户拍板）
+
+import asyncio  # 本片段函数体内 asyncio.run(aclose) 用（同步测试）；异步测试直接 await
+
+
+def _tier_cfgs():
+    a = ProviderConfig(base_url="https://api.a.test/v1", api_key="ka",
+                       lite="a-lite", standard="a-std", pro="a-pro")
+    b = ProviderConfig(base_url="https://api.b.test/v1", api_key="kb",
+                       lite="b-lite", standard="b-std", pro="b-pro")
+    return a, b
+
+
+def _tier_mock(calls):
+    def handler(req):
+        calls.append(req.url.host)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]})
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                             base_url="https://api.a.test/v1")
+    return http
+
+
+def test_tier_providers_facade_exposes_per_tier_model_names():
+    """client.provider 门面：lite/standard/pro 逐档取**映射 provider** 的模型名——
+    全仓 `llm.provider.<tier>` 取模型名的调用点零改动继续工作。"""
+    a, b = _tier_cfgs()
+    calls = []
+    llm = OpenAICompatClient(a, tier_providers={"lite": a, "standard": a, "pro": b},
+                             http_client=_tier_mock(calls))
+    assert llm.provider.lite == "a-lite"
+    assert llm.provider.standard == "a-std"
+    assert llm.provider.pro == "b-pro"          # pro 档取 B 家的模型名
+    asyncio.run(llm.aclose())
+
+
+def test_tier_providers_route_models_to_own_endpoint():
+    """不同档位的模型名路由到各自的 base_url——没注入共享 client 时每端点独立 client。"""
+    a, b = _tier_cfgs()
+    llm = OpenAICompatClient(a, tier_providers={"lite": a, "standard": a, "pro": b})
+    try:
+        c_pro = llm._client_for("b-pro")
+        c_std = llm._client_for("a-std")
+        assert "api.b.test" in str(c_pro.base_url)
+        assert "api.a.test" in str(c_std.base_url)
+        assert c_pro is not c_std
+        assert llm._client_for("b-pro") is c_pro      # 同模型名复用同一 client
+    finally:
+        asyncio.run(llm.aclose())
+
+
+def test_tier_providers_shared_injected_client_never_reroutes():
+    """注入 http_client（测试/共享连接池）模式：路由不炸、始终用主 client。"""
+    a, b = _tier_cfgs()
+    calls = []
+    llm = OpenAICompatClient(a, tier_providers={"lite": a, "standard": a, "pro": b},
+                             http_client=_tier_mock(calls))
+    assert llm._client_for("b-pro") is llm._client_for("a-std")
+    asyncio.run(llm.aclose())
+
+
+async def test_tier_providers_call_smoke():
+    """冒烟：双 provider 映射下普通调用照常成功（共享注入 client 的回归网）。"""
+    a, b = _tier_cfgs()
+    calls = []
+    llm = OpenAICompatClient(a, tier_providers={"lite": a, "standard": a, "pro": b},
+                             http_client=_tier_mock(calls))
+    try:
+        r = await llm.complete([{"role": "user", "content": "hi"}], model="b-pro")
+        assert r.text == "x"
+        assert calls == ["api.a.test"]            # 注入模式统一走主 client（MockTransport 无分端点）
+    finally:
+        await llm.aclose()

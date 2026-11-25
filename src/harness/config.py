@@ -5,13 +5,16 @@ REPL（Task 9）与 LLM 客户端（Task 7）消费本模块的产物。
 """
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _DEFAULT_TIER = "standard"
 _DEFAULT_WEB_VERIFY = True
 
 _PROVIDER_FIELDS = ("base_url", "api_key", "lite", "standard", "pro")
+
+#: 模型档位（2026-11-25 用户拍板：三档可各自配 provider）。tier_provider 表的合法键。
+TIERS = ("lite", "standard", "pro")
 
 # [search] 段的字段（联网核查，P5 Task 9）。字段裁剪自 seed 的 web 配置：
 # include_content/max_queries/near_dup_* 不搬（本地不做嵌入近义合并，见 P4 裁定 3）。
@@ -53,6 +56,9 @@ class Settings:
     web_verify: bool
     # 联网核查配置（可选，**放最后带默认值**——既有手工构造 Settings 的调用点不破）
     search: SearchSettings | None = None
+    # 档位 → provider 名映射（2026-11-25 用户拍板）：三档可各自配 provider；
+    # 缺档由 resolve_tier_providers 回落 default_provider。
+    tier_provider: dict[str, str] = field(default_factory=dict)
 
 
 def _read_toml(path: Path) -> dict:
@@ -103,4 +109,40 @@ def load_settings(
         default_tier=merged.get("default_tier", _DEFAULT_TIER),
         web_verify=merged.get("web_verify", _DEFAULT_WEB_VERIFY),
         search=search,
+        tier_provider=_load_tier_provider(merged),
     )
+
+
+def _load_tier_provider(merged: dict) -> dict[str, str]:
+    """tier_provider 表校验：键 ⊆ 档位、值必须是 provider 名字符串。"""
+    raw = merged.get("tier_provider", {})
+    if not isinstance(raw, dict):
+        raise TypeError("tier_provider 必须是 {lite|standard|pro = provider名} 的表")
+    bad_keys = [k for k in raw if k not in TIERS]
+    if bad_keys:
+        raise ValueError(f"tier_provider 含未知档位: {', '.join(sorted(map(str, bad_keys)))}"
+                         f"（只许: {', '.join(TIERS)}）")
+    bad_vals = [k for k, v in raw.items() if not isinstance(v, str)]
+    if bad_vals:
+        raise ValueError(f"tier_provider 的值必须是 provider 名字符串: {', '.join(bad_vals)}")
+    return dict(raw)
+
+
+def resolve_tier_providers(settings: Settings) -> dict[str, ProviderConfig]:
+    """三档 → ProviderConfig 解析：tier_provider 写了的档位用映射，没写的回落
+    default_provider。任一档位解析不出来 → ValueError 点名缺失（fail loud——
+    配置写错就该带着定位信息崩出来，而不是静默降级成 stub）。"""
+    out: dict[str, ProviderConfig] = {}
+    missing = []
+    for tier in TIERS:
+        name = settings.tier_provider.get(tier) or settings.default_provider
+        cfg = settings.providers.get(name)
+        if cfg is None:
+            missing.append(f"{tier}→{name or '（未配置 default_provider）'}")
+        else:
+            out[tier] = cfg
+    if missing:
+        raise ValueError(
+            "档位 provider 未配置: " + "、".join(missing)
+            + "（~/.harness/config.toml 的 tier_provider / default_provider）")
+    return out
