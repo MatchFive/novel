@@ -164,3 +164,52 @@ export interface Issue {
   created_at: string;
   chapter: number | null;
 }
+
+// ---------------------------------------------------------------- 世界观（P43-T6）
+
+export interface WorldEntry {
+  title: string;
+  category: string;
+  summary: string;
+  content: string;
+  importance: string;
+}
+
+export interface WorldResponse {
+  entries: WorldEntry[];
+}
+
+/** PUT /world/entries 的请求体：original_title 空=新增、非空=编辑。 */
+export interface WorldEntryBody extends WorldEntry {
+  original_title: string;
+}
+
+// ---------------------------------------------------------------- 文风（P43-T7）
+
+export interface StyleResponse {
+  exists: boolean;
+  content: string;
+}
+
+// ---------------------------------------------------------------- Skills（P43-T8）
+
+export interface SkillItem {
+  dir: string;
+  name: string;
+  description: string;
+  scope: string; // "project" | "user"
+  disabled: boolean;
+  injection: string;
+}
+
+export interface SkillsResponse {
+  skills: SkillItem[];
+}
+
+export interface SkillDetail {
+  dir: string;
+  name: string;
+  scope: string;
+  disabled: boolean;
+  body: string;
+}

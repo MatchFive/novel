@@ -6,6 +6,7 @@ import { Outline } from "./Outline";
 import { Chapters } from "./Chapters";
 import { Prose } from "./Prose";
 import { Characters } from "./Characters";
+import { World } from "./World";
 import { Memory } from "./Memory";
 import { Issues } from "./Issues";
 import { Settings } from "./Settings";
@@ -16,6 +17,7 @@ export type ViewKey =
   | "chapters"
   | "prose"
   | "characters"
+  | "world"
   | "memory"
   | "issues"
   | "settings";
@@ -26,6 +28,7 @@ export const VIEWS: Record<ViewKey, ComponentType> = {
   chapters: Chapters,
   prose: Prose,
   characters: Characters,
+  world: World,
   memory: Memory,
   issues: Issues,
   settings: Settings,
