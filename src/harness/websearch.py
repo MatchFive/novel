@@ -626,6 +626,13 @@ class WebSearchService:
             log.warning("MCP stdio 调用失败（尝试下一后端）: %s", server.command)
             return None
         finally:
+            # 先关 stdin（服务器读到 EOF 自行退出），再补 kill——并避免 GC 时
+            # "unclosed transport" 警告（Windows Proactor 管道）。
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except (OSError, ValueError):
+                    pass
             try:
                 proc.kill()
             except ProcessLookupError:
