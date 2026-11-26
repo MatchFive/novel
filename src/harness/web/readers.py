@@ -264,6 +264,11 @@ def _memories_by_name(store: ProjectStore) -> dict[str, dict]:
 
 # ---------------------------------------------------------------- memory
 
+def world_view(store: ProjectStore) -> dict:
+    """世界观视图（P43-T3）：``read_world`` 直出（文件内顺序），条目五字段。"""
+    return {"entries": store.read_world()}
+
+
 def memory_view(store: ProjectStore) -> dict:
     """现状（read_state 投影）+ state.md 原文 + 卷级 digest 列表 + 章记忆 seq 列表。"""
     mem = MemoryStore(store.root)

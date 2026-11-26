@@ -134,6 +134,21 @@ def _get_settings(request: Request) -> Settings:
 _SETTINGS_DEP = Depends(_get_settings)
 
 
+class WorldEntryBody(BaseModel):
+    """世界观条目编辑体（P43-T3）：original_title 空=新增、非空=编辑（改题/改分类走删旧添新）。
+
+    **模块级**定义——``from __future__ import annotations`` 下局部类解析不到，
+    FastAPI 会把 body 参数当 query 参数（422）。
+    """
+
+    original_title: str = ""
+    title: str
+    category: str = ""
+    summary: str = ""
+    content: str = ""
+    importance: str = ""
+
+
 def _project_info(project_id: str, settings: Settings) -> ProjectInfo:
     """按 list_projects 匹配文件夹名；找不到 → 404。"""
     for info in list_projects(settings.library_root):
@@ -592,6 +607,49 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
             asyncio.create_task(_reextract_cast_task(sess, comp))
         return JSONResponse(status_code=202, content={"saved": True, "path": str(path),
                                                       "reextract_started": started})
+
+    # ---------------------------------------------------------------- 世界观（P43-T3）
+
+    @api.get("/project/{project_id}/world")
+    def get_world(store: ProjectStore = _STORE_DEP) -> dict:
+        return readers.world_view(store)
+
+    @api.put("/project/{project_id}/world/entries")
+    def put_world_entry(body: WorldEntryBody, store: ProjectStore = _STORE_DEP) -> dict:
+        title = body.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="title 不能为空")
+        entry = {"title": title,
+                 "category": body.category.strip() or "未分类",
+                 "summary": body.summary,
+                 "content": body.content,
+                 # 裁决 4：只校验非空（空白→「中」），存量任意旧值放行
+                 "importance": body.importance.strip() or "中"}
+        original = body.original_title.strip()
+        existing = {e["title"]: e for e in store.read_world()}
+        if not original:
+            if title in existing:
+                raise HTTPException(status_code=409, detail=f"条目已存在：{title}")
+            store.upsert_world_entries([entry])
+        else:
+            if original not in existing:
+                raise HTTPException(status_code=404, detail=f"未知条目：{original}")
+            old = existing[original]
+            if title != original and title in existing:
+                # 改题撞到别的已有条目：upsert 按 title 合并会静默吞掉它——拒
+                raise HTTPException(status_code=409, detail=f"条目已存在：{title}")
+            if title == original and entry["category"] == old["category"]:
+                store.upsert_world_entries([entry])  # 原地替换（保位置）
+            else:
+                store.replace_world_entry(original, entry)  # 删旧添新（换题/换分类）
+        return {"saved": True, "entry": entry}
+
+    @api.delete("/project/{project_id}/world/entries")
+    def delete_world_entry(title: str, store: ProjectStore = _STORE_DEP) -> dict:
+        """删除条目（query param 传 title——含 ``/`` 的标题不进 path segment）。"""
+        if not store.delete_world_entry(title):
+            raise HTTPException(status_code=404, detail=f"未知条目：{title}")
+        return {"deleted": True}
 
     @api.get("/project/{project_id}/memory")
     def get_memory(store: ProjectStore = _STORE_DEP) -> dict:
