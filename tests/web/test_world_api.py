@@ -121,6 +121,22 @@ def test_delete_entry_title_with_slash_via_query(client, pid):
                          params={"title": "不存在"}).status_code == 404
 
 
+def test_put_replace_race_returns_404_not_false_saved(client, pid, monkeypatch):
+    """终审 #1：read 与 replace 之间 original 消失（run 中 agent 改名/删——裁决 3 允许
+    run 中编辑，竞态被明确放行）→ replace_world_entry 返回 False，端点必须 404，
+    不得报假「saved」。"""
+    from harness.store.project import ProjectStore
+
+    client.put(f"/api/project/{pid}/world/entries", json=_entry())
+    monkeypatch.setattr(ProjectStore, "replace_world_entry",
+                        lambda self, *a, **k: False)
+
+    resp = client.put(f"/api/project/{pid}/world/entries",
+                      json=_entry(title="新题", original_title="境界体系"))
+
+    assert resp.status_code == 404
+
+
 def test_edit_keeps_other_entries_verbatim(client, pid, settings):
     """端到端：改一条后，文件中其他条目块逐字不变。"""
     client.put(f"/api/project/{pid}/world/entries", json=_entry())

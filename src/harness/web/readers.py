@@ -309,11 +309,17 @@ def save_style(store: ProjectStore, content: str) -> None:
 _TARGETED_BY_SKILL = {skill_name: task_key for task_key, skill_name in TARGETED_INJECT.items()}
 
 
-def _injection_label(dirname: str, name: str) -> str:
-    """注入点标注：目录名与 frontmatter name 两口径都算（TARGETED_INJECT 查找同口径）。"""
+def _injection_label(dirname: str, name: str, scope: str) -> str:
+    """注入点标注——按各注入点的**真实口径**，不虚报（终审 #2）：
+
+    - 文风钩子（writing/context.py）：``load_skill_by_dir(..., "style",
+      scopes=("project",))``——**仅项目级、仅目录名**、无 frontmatter 兜底；
+    - 定向注入（skills.skill_injection）：目录名优先 + frontmatter name 兜底、
+      两级皆可——dir 或 name 命中 ``TARGETED_INJECT`` 值即算。
+    """
+    if scope == "project" and dirname == "style":
+        return "文风钩子（写作时注入）"
     for key in (dirname, name):
-        if key == "style":
-            return "文风钩子（写作时注入）"
         if key in _TARGETED_BY_SKILL:
             return f"定向注入：{_TARGETED_BY_SKILL[key]}"
     return "agent 可按需加载"
@@ -329,7 +335,7 @@ def skills_view(store: ProjectStore) -> dict:
         items.append({"dir": dirname, "name": skill.name,
                       "description": skill.description, "scope": skill.scope,
                       "disabled": skill.disabled,
-                      "injection": _injection_label(dirname, skill.name)})
+                      "injection": _injection_label(dirname, skill.name, skill.scope)})
     return {"skills": items}
 
 

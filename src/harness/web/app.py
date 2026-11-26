@@ -652,8 +652,10 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
                 raise HTTPException(status_code=409, detail=f"条目已存在：{title}")
             if title == original and entry["category"] == old["category"]:
                 store.upsert_world_entries([entry])  # 原地替换（保位置）
-            else:
-                store.replace_world_entry(original, entry)  # 删旧添新（换题/换分类）
+            elif not store.replace_world_entry(original, entry):
+                # 终审 #1：read 与 replace 之间 original 消失（run 中 agent 改名/删，
+                # 裁决 3 放行该竞态）——不得报假「saved」
+                raise HTTPException(status_code=404, detail=f"未知条目：{original}")
         return {"saved": True, "entry": entry}
 
     @api.delete("/project/{project_id}/world/entries")

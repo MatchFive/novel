@@ -94,6 +94,22 @@ def test_injection_labels(client, settings, pid, user_dir):
     assert by_name["freeform"]["injection"] == "agent 可按需加载"
 
 
+def test_style_label_only_for_project_dir_style(client, settings, pid, user_dir):
+    """终审 #2：文风钩子真实口径 = 项目级 + 目录名 style（writing/context.py 直读，
+    无 frontmatter 兜底、用户级不注入——设计 §2.6）。标注不得虚报：
+    用户级目录 style、项目级 frontmatter-name=style 的别目录，都不是文风钩子。"""
+    write_skill(user_dir, "style", name="user_style", description="用户文风")
+    write_skill(_project_skills(settings, pid), "my_style", name="style",
+                description="别目录的文风")
+
+    got = client.get(f"/api/project/{pid}/skills").json()
+    by_dir = {s["dir"]: s for s in got["skills"]}
+
+    assert by_dir["style"]["scope"] == "user"
+    assert by_dir["style"]["injection"] == "agent 可按需加载"
+    assert by_dir["my_style"]["injection"] == "agent 可按需加载"
+
+
 def test_detail_includes_disabled_body(client, settings, pid, user_dir):
     d = write_skill(_project_skills(settings, pid), "master_plan", name="master_plan",
                     description="卷骨架")
