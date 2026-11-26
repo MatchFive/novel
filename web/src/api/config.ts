@@ -12,7 +12,16 @@ export interface ProviderEntry {
   pro: string;
 }
 
-/** ``[search]`` 联网检索段（api_key 明文往返同 providers；null = 未配置）。 */
+/** 一家 streamable-HTTP MCP 检索服务（api_key 缺省用 search.api_key 兜底）。 */
+export interface McpServerEntry {
+  endpoint: string;
+  tool: string;
+  api_key: string;
+  arg: string;
+}
+
+/** ``[search]`` 联网检索段（api_key 明文往返同 providers；null = 未配置）。
+ * provider="mcp" 走通用 MCP 搜索后端：mcp_servers 可配多家，按序尝试、首个出结果者赢。 */
 export interface SearchEntry {
   provider: string;
   base_url: string;
@@ -20,6 +29,7 @@ export interface SearchEntry {
   limit: number;
   timeout_seconds: number;
   followup_rounds: number;
+  mcp_servers: McpServerEntry[];
 }
 
 /** GET /api/config 的响应（api_key 明文回显）。 */

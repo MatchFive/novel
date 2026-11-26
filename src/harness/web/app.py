@@ -172,15 +172,30 @@ class ProviderBody(BaseModel):
     pro: str
 
 
+class McpServerBody(BaseModel):
+    """一家 streamable-HTTP MCP 检索服务（api_key 缺省用 search.api_key 兜底）。"""
+
+    endpoint: str
+    tool: str
+    api_key: str = ""
+    arg: str = "query"
+
+
 class SearchBody(BaseModel):
-    """``[search]`` 联网检索段（设置视图 2026-11-26 补 UI；api_key 明文往返同 providers）。"""
+    """``[search]`` 联网检索段（设置视图 2026-11-26 补 UI；api_key 明文往返同 providers）。
+
+    provider="mcp" 时走通用 MCP 搜索后端：mcp_servers 至少一家（校验在
+    _validate_config_body），按序尝试、首个出结果者赢——可配多家（官方托管/
+    自部署混排）。
+    """
 
     provider: str
-    base_url: str
-    api_key: str
+    base_url: str = ""
+    api_key: str = ""
     limit: int = 5
     timeout_seconds: int = 15
     followup_rounds: int = 2
+    mcp_servers: list[McpServerBody] = []
 
 
 class ConfigBody(BaseModel):
@@ -218,11 +233,22 @@ def _validate_config_body(body: ConfigBody) -> str | None:
         if name not in body.providers:
             return f"tier_provider[{tier}] = {name!r} 不在 providers 里"
     if body.search is not None:
-        for field_name in ("provider", "base_url", "api_key"):
+        for field_name in ("provider", "api_key"):
             if not getattr(body.search, field_name).strip():
                 return f"search 的 {field_name} 不能为空"
+        # mcp 模式不用 base_url（端点在 mcp_endpoint）——其余 provider 仍必填。
+        if body.search.provider != "mcp" and not body.search.base_url.strip():
+            return "search 的 base_url 不能为空"
         if body.search.limit < 1:
             return "search 的 limit 必须 ≥ 1"
+        if body.search.provider == "mcp":
+            if not body.search.mcp_servers:
+                return 'provider 为 "mcp" 时 mcp_servers 至少配一家'
+            for i, srv in enumerate(body.search.mcp_servers):
+                if not srv.endpoint.strip():
+                    return f"mcp_servers[{i}] 的 endpoint 不能为空"
+                if not srv.tool.strip():
+                    return f"mcp_servers[{i}] 的 tool 不能为空"
     return None
 
 
@@ -263,7 +289,10 @@ def _config_view(settings: Settings) -> dict:
         "search_configured": settings.search is not None,
         "search": ({"provider": s.provider, "base_url": s.base_url, "api_key": s.api_key,
                     "limit": s.limit, "timeout_seconds": s.timeout_seconds,
-                    "followup_rounds": s.followup_rounds}
+                    "followup_rounds": s.followup_rounds,
+                    "mcp_servers": [{"endpoint": m.endpoint, "tool": m.tool,
+                                     "api_key": m.api_key, "arg": m.arg}
+                                    for m in s.mcp_servers]}
                    if (s := settings.search) else None),
     }
 

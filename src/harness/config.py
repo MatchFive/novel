@@ -18,8 +18,10 @@ TIERS = ("lite", "standard", "pro")
 
 # [search] 段的字段（联网核查，P5 Task 9）。字段裁剪自 seed 的 web 配置：
 # include_content/max_queries/near_dup_* 不搬（本地不做嵌入近义合并，见 P4 裁定 3）。
+# mcp_servers（2026-11-26 用户拍板「通用 MCP 模式」）：provider="mcp" 时的检索后端
+# 列表——按配置顺序逐个尝试，第一个出结果的赢（联网失败一律降级的同口径）。
 _SEARCH_FIELDS = ("provider", "base_url", "api_key", "limit", "timeout_seconds",
-                  "followup_rounds")
+                  "followup_rounds", "mcp_servers")
 
 
 @dataclass
@@ -29,6 +31,20 @@ class ProviderConfig:
     lite: str
     standard: str
     pro: str
+
+
+@dataclass
+class McpServerConfig:
+    """一家 streamable-HTTP MCP 检索服务（web_search 的后端之一）。
+
+    ``api_key`` 缺省用 ``[search].api_key`` 兜底；``arg`` 是查询参数名
+    （不同 MCP 搜索工具的参数名不一，缺省 "query"）。
+    """
+
+    endpoint: str
+    tool: str
+    api_key: str = ""
+    arg: str = "query"
 
 
 @dataclass
@@ -45,6 +61,8 @@ class SearchSettings:
     limit: int = 5
     timeout_seconds: int = 15
     followup_rounds: int = 2
+    #: provider="mcp" 专用：检索后端列表（按序尝试，首个出结果者赢）。
+    mcp_servers: list[McpServerConfig] = field(default_factory=list)
 
 
 @dataclass
@@ -98,7 +116,8 @@ def load_settings(
         unknown = [k for k in raw_search if k not in _SEARCH_FIELDS]
         if unknown:
             raise ValueError(f"[search] 段含未知字段: {', '.join(sorted(unknown))}")
-        search = SearchSettings(**{k: v for k, v in raw_search.items()})
+        kwargs = {k: v for k, v in raw_search.items() if k != "mcp_servers"}
+        search = SearchSettings(**kwargs, mcp_servers=_load_mcp_servers(raw_search))
 
     # 缺省 library_root **调用期**求值 Path.home()（模块级常量会在 import 时钉死
     # 真实 home——测试隔离 patch Path.home 后默认值仍是旧 home，P26）。
@@ -111,6 +130,35 @@ def load_settings(
         search=search,
         tier_provider=_load_tier_provider(merged),
     )
+
+
+def _load_mcp_servers(raw_search: dict) -> list[McpServerConfig]:
+    """``[search] mcp_servers``（TOML ``[[search.mcp_servers]]`` 表数组）→ 强类型列表。
+
+    每项必须含 endpoint/tool 非空字符串；api_key/arg 缺省。形态非法一律 ValueError
+    响亮失败（防拼写错静默丢后端）。
+    """
+    raw = raw_search.get("mcp_servers")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise TypeError("[search] mcp_servers 必须是表数组（[[search.mcp_servers]]）")
+    out: list[McpServerConfig] = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise TypeError(f"[search] mcp_servers[{i}] 必须是表")
+        unknown = [k for k in item if k not in ("endpoint", "tool", "api_key", "arg")]
+        if unknown:
+            raise ValueError(
+                f"[search] mcp_servers[{i}] 含未知字段: {', '.join(sorted(unknown))}")
+        endpoint = str(item.get("endpoint") or "").strip()
+        tool = str(item.get("tool") or "").strip()
+        if not endpoint or not tool:
+            raise ValueError(f"[search] mcp_servers[{i}] 的 endpoint/tool 不能为空")
+        out.append(McpServerConfig(
+            endpoint=endpoint, tool=tool,
+            api_key=str(item.get("api_key") or ""), arg=str(item.get("arg") or "query")))
+    return out
 
 
 def _load_tier_provider(merged: dict) -> dict[str, str]:

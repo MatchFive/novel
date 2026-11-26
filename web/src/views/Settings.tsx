@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { fetchConfig, saveConfig } from "../api/config";
-import type { ConfigBody, HarnessConfig, ProviderEntry, SearchEntry } from "../api/config";
+import type { ConfigBody, HarnessConfig, McpServerEntry, ProviderEntry, SearchEntry } from "../api/config";
 import { ApiError } from "../api/client";
 
 const TIERS = ["lite", "standard", "pro"] as const;
@@ -32,7 +32,13 @@ const EMPTY_SEARCH: SearchEntry = {
   limit: 5,
   timeout_seconds: 15,
   followup_rounds: 2,
+  mcp_servers: [{ endpoint: "", tool: "search_web", api_key: "", arg: "query" }],
 };
+
+const EMPTY_MCP_SERVER: McpServerEntry = { endpoint: "", tool: "search_web", api_key: "", arg: "query" };
+
+/** search provider 选项（与 websearch.py 分支口径一致：minimax_api ≡ minimax 别名）。 */
+const SEARCH_PROVIDERS = ["kimi_api", "minimax", "mcp"] as const;
 
 /** 编辑态：行顺序保留（TOML 写回顺序即展示顺序），key 独立字段允许改名。 */
 interface ProviderRow {
@@ -110,9 +116,19 @@ export function Settings() {
     }
     if (searchEnabled) {
       if (!search.provider.trim()) return "search 的 provider 不能为空";
-      if (!search.base_url.trim()) return "search 的 base_url 不能为空";
+      if (search.provider !== "mcp" && !search.base_url.trim())
+        return "search 的 base_url 不能为空";
       if (!search.api_key.trim()) return "search 的 api_key 不能为空（不配请关掉联网检索）";
       if (search.limit < 1) return "search 的 limit 必须 ≥ 1";
+      if (search.provider === "mcp") {
+        if (search.mcp_servers.length === 0)
+          return 'provider 为 "mcp" 时至少配一家 MCP 服务器';
+        for (let i = 0; i < search.mcp_servers.length; i++) {
+          const srv = search.mcp_servers[i];
+          if (!srv.endpoint.trim()) return `MCP 服务器 #${i + 1} 的端点不能为空`;
+          if (!srv.tool.trim()) return `MCP 服务器 #${i + 1} 的工具名不能为空`;
+        }
+      }
     }
     return {
       providers,
@@ -285,13 +301,17 @@ export function Settings() {
           <div className="search-grid">
             <label>
               provider
-              <input
+              <select
                 value={search.provider}
                 onChange={(e) => setSearch((s) => ({ ...s, provider: e.target.value }))}
-              />
+              >
+                {SEARCH_PROVIDERS.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
             </label>
             <label>
-              base_url
+              base_url（mcp 模式不用）
               <input
                 value={search.base_url}
                 onChange={(e) => setSearch((s) => ({ ...s, base_url: e.target.value }))}
@@ -304,6 +324,95 @@ export function Settings() {
                 onChange={(e) => setSearch((s) => ({ ...s, api_key: e.target.value }))}
               />
             </label>
+            {search.provider === "mcp" && (
+              <div className="mcp-servers">
+                <div className="mcp-servers-head">
+                  <span>MCP 检索服务器（按顺序尝试，第一个出结果的赢）</span>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() =>
+                      setSearch((s) => ({
+                        ...s,
+                        mcp_servers: [...s.mcp_servers, { ...EMPTY_MCP_SERVER }],
+                      }))
+                    }
+                  >
+                    ＋ 添加服务器
+                  </button>
+                </div>
+                {search.mcp_servers.map((srv, i) => (
+                  <div className="mcp-server-row" key={i}>
+                    <label>
+                      端点（streamable HTTP）
+                      <input
+                        value={srv.endpoint}
+                        placeholder="https://api.minimax.cn/mcp"
+                        onChange={(e) =>
+                          setSearch((s) => ({
+                            ...s,
+                            mcp_servers: s.mcp_servers.map((x, j) =>
+                              j === i ? { ...x, endpoint: e.target.value } : x),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label>
+                      工具名
+                      <input
+                        value={srv.tool}
+                        placeholder="search_web"
+                        onChange={(e) =>
+                          setSearch((s) => ({
+                            ...s,
+                            mcp_servers: s.mcp_servers.map((x, j) =>
+                              j === i ? { ...x, tool: e.target.value } : x),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label>
+                      查询参数名（默认 query）
+                      <input
+                        value={srv.arg}
+                        onChange={(e) =>
+                          setSearch((s) => ({
+                            ...s,
+                            mcp_servers: s.mcp_servers.map((x, j) =>
+                              j === i ? { ...x, arg: e.target.value } : x),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label>
+                      api_key（可空=用段级 key）
+                      <input
+                        value={srv.api_key}
+                        onChange={(e) =>
+                          setSearch((s) => ({
+                            ...s,
+                            mcp_servers: s.mcp_servers.map((x, j) =>
+                              j === i ? { ...x, api_key: e.target.value } : x),
+                          }))
+                        }
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn-ghost provider-remove"
+                      onClick={() =>
+                        setSearch((s) => ({
+                          ...s,
+                          mcp_servers: s.mcp_servers.filter((_, j) => j !== i),
+                        }))
+                      }
+                    >
+                      删除
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <label>
               单问检索条数
               <input

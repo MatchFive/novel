@@ -196,3 +196,47 @@ def test_put_search_invalid_400_and_file_untouched(tmp_path):
     })
     assert resp.status_code == 400 and "search" in resp.json()["error"]
     assert cfg.read_text(encoding="utf-8") == before
+
+
+def test_put_search_mcp_roundtrip_and_validation(tmp_path):
+    """provider=mcp：mcp_servers 至少一家、endpoint/tool 必填（400 不动文件）；
+    列表写回 + 热重载。"""
+    client, cfg, _novels = _make_client(tmp_path)
+    before = cfg.read_text(encoding="utf-8")
+    base = {
+        "providers": {"a": {"base_url": "https://a", "api_key": "k",
+                            "lite": "l", "standard": "s", "pro": "p"}},
+        "default_provider": "a",
+    }
+    # 无 servers → 400
+    resp = client.put("/api/config", json={**base, "search": {
+        "provider": "mcp", "api_key": "mk"}})
+    assert resp.status_code == 400 and "mcp_servers" in resp.json()["error"]
+    # server 缺 endpoint → 400
+    resp = client.put("/api/config", json={**base, "search": {
+        "provider": "mcp", "api_key": "mk",
+        "mcp_servers": [{"endpoint": " ", "tool": "search_web"}]}})
+    assert resp.status_code == 400 and "endpoint" in resp.json()["error"]
+    assert cfg.read_text(encoding="utf-8") == before      # 两次都未落盘
+
+    # 多家 → 200、写回、热重载
+    resp = client.put("/api/config", json={**base, "search": {
+        "provider": "mcp", "api_key": "mk",
+        "mcp_servers": [
+            {"endpoint": "https://a.test/mcp", "tool": "search_web"},
+            {"endpoint": "https://b.test/mcp", "tool": "query", "api_key": "own",
+             "arg": "q"},
+        ]}})
+    assert resp.status_code == 200
+    got = client.get("/api/config").json()["search"]
+    assert [s["endpoint"] for s in got["mcp_servers"]] == [
+        "https://a.test/mcp", "https://b.test/mcp"]
+    assert got["mcp_servers"][1]["api_key"] == "own"
+    assert got["mcp_servers"][0]["arg"] == "query"
+    live = client.app.state.settings.search
+    assert len(live.mcp_servers) == 2 and live.mcp_servers[1].arg == "q"
+
+    import tomllib
+    with cfg.open("rb") as f:
+        disk = tomllib.load(f)
+    assert disk["search"]["mcp_servers"][1]["endpoint"] == "https://b.test/mcp"

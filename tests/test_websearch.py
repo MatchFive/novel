@@ -638,3 +638,119 @@ async def test_minimax_api_alias_dispatches_to_minimax_endpoint(tmp_path):
     assert results
     assert str(calls[0].url) == "https://api.test/v1/coding_plan/search"
     assert json.loads(calls[0].content) == {"q": "测试查询"}
+
+
+# ---------------------------------------------------------------- MCP provider
+# （2026-11-26 用户拍板「通用 MCP 模式」：provider=mcp 走 streamable-HTTP JSON-RPC
+# tools/call；mcp_servers 可配多家——MiniMax 官方托管/自部署/任意 MCP 搜索服务——
+# 按配置顺序逐个尝试，第一个出结果的赢。）
+
+def mcp_json_results():
+    return {"jsonrpc": "2.0", "id": 1, "result": {
+        "content": [{"type": "text", "text": json.dumps([
+            {"title": "莫扎特生平", "url": "https://c.test/3", "summary": "1756年生于萨尔茨堡",
+             "site_name": "wiki", "date": "2024-05"},
+        ], ensure_ascii=False)}]}}
+
+
+def mcp_server(endpoint="https://mcp.test/mcp", tool="search_web", **kw):
+    from harness.config import McpServerConfig
+    return McpServerConfig(endpoint=endpoint, tool=tool, **kw)
+
+
+async def test_mcp_provider_json_rpc_request_shape(tmp_path):
+    """provider=mcp：POST endpoint，JSON-RPC tools/call；Bearer + X-API-Key 双头；
+    result.content[0].text 的 JSON 数组归一为统一结果形状（summary 也认）。"""
+    settings = SearchSettings(provider="mcp", api_key="mk",
+                              mcp_servers=[mcp_server()])
+    svc, _llm, calls = make_service(settings, [], [mcp_json_results()], tmp_path=tmp_path)
+    results = await svc.search("莫扎特 出生年份")
+    assert str(calls[0].url) == "https://mcp.test/mcp"
+    body = json.loads(calls[0].content)
+    assert body["jsonrpc"] == "2.0" and body["method"] == "tools/call"
+    assert body["params"] == {"name": "search_web",
+                              "arguments": {"query": "莫扎特 出生年份"}}
+    assert calls[0].headers["Authorization"] == "Bearer mk"   # server 无 key → 段级兜底
+    assert calls[0].headers["X-API-Key"] == "mk"
+    assert results[0]["title"] == "莫扎特生平"
+    assert results[0]["url"] == "https://c.test/3"
+    assert results[0]["snippet"] == "1756年生于萨尔茨堡"   # summary → snippet 归一
+    assert results[0]["site_name"] == "wiki"
+
+
+async def test_mcp_multi_server_first_result_wins(tmp_path):
+    """多家 MCP：按序尝试，前一家 JSON-RPC error → 自动走下一家，出结果即停。"""
+    err = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "bad args"}}
+    settings = SearchSettings(provider="mcp",
+                              mcp_servers=[mcp_server(endpoint="https://a.test/mcp"),
+                                           mcp_server(endpoint="https://b.test/mcp",
+                                                      api_key="per-server")])
+    svc, _llm, calls = make_service(settings, [], [err, mcp_json_results()],
+                                    tmp_path=tmp_path)
+    results = await svc.search("莫扎特")
+    assert len(calls) == 2                              # 第一家失败，第二家被调
+    assert str(calls[0].url) == "https://a.test/mcp"
+    assert str(calls[1].url) == "https://b.test/mcp"
+    assert calls[1].headers["Authorization"] == "Bearer per-server"  # server 级 key 优先
+    assert results and results[0]["title"] == "莫扎特生平"
+
+
+async def test_mcp_provider_sse_response_parsed(tmp_path):
+    """streamable-HTTP 的 SSE 回包（text/event-stream + data: 行）同样解析。"""
+    sse_body = ("event: message\ndata: " +
+                json.dumps(mcp_json_results(), ensure_ascii=False) + "\n\n")
+    calls: list[httpx.Request] = []
+
+    def handler(req: httpx.Request):
+        calls.append(req)
+        return httpx.Response(200, text=sse_body,
+                              headers={"content-type": "text/event-stream"})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                             base_url="https://api.test")
+    settings = SearchSettings(provider="mcp", mcp_servers=[mcp_server()])
+    svc = WebSearchService(settings, FakeLLM([]), PromptLoader(home_dir=tmp_path),
+                           http_client=http)
+    results = await svc.search("莫扎特")
+    assert results and results[0]["title"] == "莫扎特生平"
+
+
+async def test_mcp_provider_all_fail_degrades(tmp_path):
+    """JSON-RPC error / 非 JSON content → 空列表降级（不 raise，同 _post 口径）。"""
+    err = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "bad args"}}
+    settings = SearchSettings(provider="mcp", mcp_servers=[mcp_server()])
+    svc, _llm, _c = make_service(settings, [], [err], tmp_path=tmp_path)
+    assert await svc.search("x") == []
+    bad = {"jsonrpc": "2.0", "id": 1,
+           "result": {"content": [{"type": "text", "text": "不是 JSON"}]}}
+    svc2, _llm2, _c2 = make_service(settings, [], [bad], tmp_path=tmp_path)
+    assert await svc2.search("x") == []
+
+
+def test_search_settings_mcp_servers_load(tmp_path):
+    """[search] 段 [[search.mcp_servers]] 表数组 → 全量加载（可多家、字段缺省）。"""
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        'library_root = "/tmp/x"\n'
+        '[search]\nprovider = "mcp"\napi_key = "mk"\n'
+        '[[search.mcp_servers]]\nendpoint = "https://a.test/mcp"\ntool = "search_web"\n'
+        '[[search.mcp_servers]]\nendpoint = "https://b.test/mcp"\ntool = "query"\n'
+        'api_key = "own"\narg = "q"\n', encoding="utf-8")
+    settings = load_settings(global_path=cfg)
+    servers = settings.search.mcp_servers
+    assert [srv.endpoint for srv in servers] == ["https://a.test/mcp", "https://b.test/mcp"]
+    assert servers[0].api_key == "" and servers[0].arg == "query"   # 缺省
+    assert servers[1].api_key == "own" and servers[1].arg == "q"
+
+
+def test_search_settings_mcp_servers_bad_shape_raises(tmp_path):
+    """mcp_servers 形态非法（非表数组 / endpoint 空）→ 响亮失败（TypeError/ValueError）。"""
+    bad1 = tmp_path / "bad1.toml"
+    bad1.write_text('[search]\nmcp_servers = "notalist"\n', encoding="utf-8")
+    import pytest
+    with pytest.raises(TypeError):
+        load_settings(global_path=bad1)
+    bad2 = tmp_path / "bad2.toml"
+    bad2.write_text('[search]\n[[search.mcp_servers]]\ntool = "t"\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_settings(global_path=bad2)

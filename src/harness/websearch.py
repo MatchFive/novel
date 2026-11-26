@@ -29,7 +29,7 @@ from pathlib import Path
 
 import httpx
 
-from harness.config import SearchSettings
+from harness.config import McpServerConfig, SearchSettings
 from harness.prompts.loader import PromptLoader
 from harness.writing.pure import WRITING_ROUTING
 
@@ -333,10 +333,34 @@ def _normalize(item: dict) -> dict:
     return {
         "title": str(item.get("title") or ""),
         "url": str(item.get("url") or item.get("link") or ""),
-        "snippet": str(item.get("snippet") or item.get("content") or item.get("text") or ""),
+        "snippet": str(item.get("snippet") or item.get("content") or item.get("text")
+                       or item.get("summary") or item.get("description") or ""),
         "date": str(item.get("date") or ""),
         "site_name": str(item.get("site_name") or item.get("site") or ""),
     }
+
+
+def _parse_mcp_body(resp: httpx.Response) -> dict:
+    """streamable-HTTP 回包解析：JSON 直接取；SSE（text/event-stream）拼 data: 行后
+    逐条 JSON 解析，取带 result/error 的最后一条事件。"""
+    content_type = resp.headers.get("content-type", "")
+    if "text/event-stream" not in content_type:
+        return resp.json()
+    last: dict = {}
+    for line in resp.text.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            continue
+        try:
+            event = json.loads(data)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            last = event
+    return last
 
 
 def _digest(results: list[dict]) -> str:
@@ -439,6 +463,11 @@ class WebSearchService:
             payload = {"q": text}
             raw = await self._post(url, payload)
             items = raw.get("organic") if isinstance(raw, dict) else None
+        elif s.provider == "mcp":
+            # 通用 MCP 模式（2026-11-26 用户拍板）：streamable-HTTP JSON-RPC tools/call，
+            # 端点/工具名/参数名全走配置——任何 MCP 搜索服务（含自部署 minimax MCP）
+            # 一套配置接入；结果仍归一进统一 verify/落账流程。
+            items = await self._search_mcp(text)
         else:
             url = f"{base}/tools/search"
             payload = {"text_query": text, "limit": s.limit,
@@ -448,6 +477,68 @@ class WebSearchService:
         if not isinstance(items, list):
             return []
         return [_normalize(item) for item in items]
+
+    async def _search_mcp(self, text: str) -> list[object] | None:
+        """provider=mcp：按 ``mcp_servers`` 配置顺序逐个尝试（通用 MCP 搜索后端，
+        2026-11-26 用户拍板可多配——MiniMax 官方托管/自部署/任意 MCP 搜索服务），
+        第一个出结果的赢；全部失败 → None（降级空结果，不 raise，同 _post 口径）。"""
+        s = self._settings
+        assert s is not None
+        for server in s.mcp_servers:
+            items = await self._search_mcp_one(server, text)
+            if items:
+                return items
+        return None
+
+    async def _search_mcp_one(self, server: McpServerConfig,
+                              text: str) -> list[object] | None:
+        """一家 MCP 服务：streamable-HTTP JSON-RPC ``tools/call``。
+
+        请求：``POST {endpoint}``，JSON-RPC 2.0，method=``tools/call``，
+        params=``{"name": tool, "arguments": {arg: 查询}}``；鉴权头
+        ``Authorization: Bearer`` 与 ``X-API-Key`` 双发（各家 MCP 网关口径不一，
+        hotspot 系 X-API-Key，其余多 Bearer）；server.api_key 缺省用 [search].api_key。
+        响应兼容 JSON 与 SSE（streamable HTTP 两种合法回包）：取 result.content[*].text
+        → JSON 数组为检索结果。失败降级 None。
+        """
+        s = self._settings
+        assert s is not None
+        client = self._client()
+        if client is None:
+            return None
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        api_key = (server.api_key or s.api_key or "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+            headers["X-API-Key"] = api_key
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": server.tool, "arguments": {server.arg: text}}}
+        try:
+            resp = await client.post(server.endpoint, json=payload, headers=headers)
+            resp.raise_for_status()
+            body = _parse_mcp_body(resp)
+        except (httpx.HTTPError, httpx.InvalidURL, httpx.UnsupportedProtocol, ValueError):
+            log.warning("MCP 检索失败（尝试下一后端）: %s", server.endpoint)
+            return None
+        if not isinstance(body, dict) or body.get("error"):
+            log.warning("MCP 检索返回错误（尝试下一后端）: %s",
+                        body.get("error") if isinstance(body, dict) else body)
+            return None
+        result = body.get("result")
+        content = result.get("content") if isinstance(result, dict) else None
+        if not isinstance(content, list):
+            return None
+        text0 = next((str(c.get("text")) for c in content
+                      if isinstance(c, dict) and c.get("type") == "text"), "")
+        try:
+            items = json.loads(text0)
+        except ValueError:
+            log.warning("MCP 检索结果不是 JSON 数组（尝试下一后端）: %s", text0[:80])
+            return None
+        return items if isinstance(items, list) else None
 
     # ------------------------------------------------------------------ 核实
 
