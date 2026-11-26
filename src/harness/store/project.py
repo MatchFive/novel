@@ -313,6 +313,29 @@ class ProjectStore:
         return {"title": title, "category": category, "summary": summary,
                 "content": content, "importance": importance}
 
+    @staticmethod
+    def _insert_entry_block(blocks: list[tuple], entry: dict, rendered: list[str]) -> None:
+        """新条目块插入：追加到对应分类小节末尾；分类不存在则新建分类。
+
+        ``upsert_world_entries`` 的新条目分支与 ``replace_world_entry`` 的「添新」
+        半共用同一规则（P43-T2 抽出）。
+        """
+        title = str(entry["title"])
+        category = str(entry.get("category") or "未分类")
+        new_block = ("entry", category, title, rendered)
+        cat_idx = next((i for i, b in enumerate(blocks)
+                        if b[0] == "cat" and b[1] == category), None)
+        if cat_idx is None:
+            blocks.append(("cat", category, [f"## {category}"]))
+            blocks.append(new_block)
+            return
+        insert_at = cat_idx + 1
+        for i in range(cat_idx + 1, len(blocks)):
+            if blocks[i][0] == "cat":
+                break
+            insert_at = i + 1
+        blocks.insert(insert_at, new_block)
+
     def upsert_world_entries(self, entries: list[dict]) -> int:
         """按 title 合并进 world.md；未触碰条目逐字保留。返回写入条数。"""
         world = self.root / "world.md"
@@ -329,25 +352,46 @@ class ProjectStore:
                     old = blocks[index[title]]
                     blocks[index[title]] = ("entry", old[1], title, rendered)
                     continue
-                category = str(entry.get("category") or "未分类")
-                # 新条目：追加到对应分类小节的末尾；分类不存在则新建分类
-                cat_idx = next((i for i, b in enumerate(blocks)
-                                if b[0] == "cat" and b[1] == category), None)
-                new_block = ("entry", category, title, rendered)
-                if cat_idx is None:
-                    blocks.append(("cat", category, [f"## {category}"]))
-                    blocks.append(new_block)
-                    index[title] = len(blocks) - 1
-                    continue
-                insert_at = cat_idx + 1
-                for i in range(cat_idx + 1, len(blocks)):
-                    if blocks[i][0] == "cat":
-                        break
-                    insert_at = i + 1
-                blocks.insert(insert_at, new_block)
+                self._insert_entry_block(blocks, entry, rendered)
                 index = {b[2]: i for i, b in enumerate(blocks) if b[0] == "entry"}
             self._write(world, self._render_world(prefix, blocks))
         return len(entries)
+
+    def delete_world_entry(self, title: str) -> bool:
+        """按 title 删除一个世界观条目块；未触碰条目逐字保留。
+
+        不存在（或 world.md 还没有）→ False 且**文件不动**（P43-T2）。
+        """
+        world = self.root / "world.md"
+        with self._hold(world):
+            if not world.exists():
+                return False
+            prefix, blocks = self._parse_world(world.read_text(encoding="utf-8"))
+            kept = [b for b in blocks if not (b[0] == "entry" and b[2] == title)]
+            if len(kept) == len(blocks):
+                return False
+            self._write(world, self._render_world(prefix, kept))
+            return True
+
+    def replace_world_entry(self, original_title: str, entry: dict) -> bool:
+        """同一锁内删 ``original_title`` 块 + 按新条目规则插入 ``entry``（可改题/改分类）。
+
+        upsert 原地替换**不换分类**（留在原分类原位置），分类/标题变更必须走这里
+        的「删旧添新」（P43-T2）。original 不存在 → False 且文件不动；
+        未触碰条目逐字保留。
+        """
+        world = self.root / "world.md"
+        with self._hold(world):
+            if not world.exists():
+                return False
+            prefix, blocks = self._parse_world(world.read_text(encoding="utf-8"))
+            kept = [b for b in blocks if not (b[0] == "entry" and b[2] == original_title)]
+            if len(kept) == len(blocks):
+                return False
+            rendered = self._render_world_entry(entry).split("\n")
+            self._insert_entry_block(kept, entry, rendered)
+            self._write(world, self._render_world(prefix, kept))
+            return True
 
     # ---------------------------------------------------------------- 角色
 

@@ -50,6 +50,65 @@ def test_world_upsert_merges_preserving_hand_edits(store):
     assert any(e["title"] == "新增条目" for e in entries)
 
 
+def _three_world_entries(store):
+    store.upsert_world_entries([
+        {"title": "境界体系", "category": "修炼", "summary": "s1", "content": "c1", "importance": "高"},
+        {"title": "青石宗", "category": "势力", "summary": "s2", "content": "c2", "importance": "中"},
+        {"title": "南疆", "category": "地理", "summary": "s3", "content": "c3", "importance": "低"},
+    ])
+
+
+def test_delete_world_entry_removes_block_keeps_others_verbatim(store):
+    """delete：整块移除、其余逐字保留；不存在 → False 且文件字节不动。"""
+    _three_world_entries(store)
+    world = store.root / "world.md"
+    before = world.read_text(encoding="utf-8")
+
+    assert store.delete_world_entry("青石宗") is True
+
+    titles = [e["title"] for e in store.read_world()]
+    assert titles == ["境界体系", "南疆"]
+    after = world.read_text(encoding="utf-8")
+    assert "青石宗" not in after
+
+    def _block(text: str, start: str, end: str | None = None) -> str:
+        i = text.index(start)
+        j = text.index(end, i) if end else len(text)
+        return text[i:j]
+
+    # 未触碰两块**逐字**保留（区间机制）：修炼块（到势力标题前）与南疆块（到文件尾）
+    assert _block(after, "### 境界体系", "## 势力") == _block(before, "### 境界体系", "## 势力")
+    assert _block(after, "### 南疆") == _block(before, "### 南疆")
+
+    snapshot = world.read_bytes()
+    assert store.delete_world_entry("不存在") is False
+    assert world.read_bytes() == snapshot
+
+
+def test_replace_world_entry_moves_category(store):
+    """replace：同一锁内删旧添新（可改题/改分类）；其余逐字；original 不存在 → False。"""
+    _three_world_entries(store)
+    world = store.root / "world.md"
+
+    ok = store.replace_world_entry("青石宗", {
+        "title": "青石剑宗", "category": "势力·正道",
+        "summary": "s2x", "content": "c2x", "importance": "高"})
+    assert ok is True
+
+    entries = store.read_world()
+    by_title = {e["title"]: e for e in entries}
+    assert "青石宗" not in by_title
+    moved = by_title["青石剑宗"]
+    assert moved["category"] == "势力·正道"
+    assert moved["content"] == "c2x" and moved["importance"] == "高"
+    assert by_title["境界体系"]["content"] == "c1"  # 其余原样
+    assert by_title["南疆"]["content"] == "c3"
+
+    snapshot = world.read_bytes()
+    assert store.replace_world_entry("不存在", {"title": "x", "category": "y"}) is False
+    assert world.read_bytes() == snapshot
+
+
 def test_character_file_per_name_and_rename(store):
     store.upsert_character({"name": "陆昭", "role_type": "protagonist", "aliases": ["昭哥"]})
     assert (store.root / "characters" / "陆昭.md").exists()
