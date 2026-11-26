@@ -1826,3 +1826,30 @@ h4 {
   background: #ececf0;
   color: #666;
 }
+
+/* ---------------------------------------------------------------- 文风（P43-T7） */
+
+.style-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.style-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 860px;
+}
+
+.style-textarea {
+  width: 100%;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  resize: vertical;
+}

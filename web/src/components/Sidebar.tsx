@@ -24,6 +24,7 @@ const NAV: NavItem[] = [
   { key: "prose", label: "正文", icon: "📖", count: (c) => c.prose },
   { key: "characters", label: "角色", icon: "👤", count: (c) => c.characters_pending },
   { key: "world", label: "世界观", icon: "🌍", count: () => 0 },
+  { key: "style", label: "文风", icon: "✒️", count: () => 0 },
   { key: "memory", label: "记忆", icon: "🧠", count: (c) => c.memory },
   { key: "issues", label: "问题", icon: "🛠", count: (c) => c.issues_pending },
   { key: "settings", label: "设置", icon: "⚙️", count: () => 0 },
