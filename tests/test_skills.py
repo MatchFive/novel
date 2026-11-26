@@ -662,6 +662,102 @@ def _chapter_doc():
                                    "objective": "上山拜师"}, body="")
 
 
+# ================================================================ 禁用机制（P43-T1）
+
+def _disable(store_or_dir: Path, dirname: str) -> Path:
+    """在 skill 目录里放 .disabled 标记，返回标记路径。"""
+    marker = store_or_dir / dirname / ".disabled"
+    marker.write_text("", encoding="utf-8")
+    return marker
+
+
+def test_disabled_marker_excluded_from_load_paths(store, user_dir):
+    """项目级 skill + .disabled → 三条加载路径全部视为不存在。"""
+    from harness.skills import load_skill_by_dir
+
+    write_skill(project_skills_dir(store), "master_plan", name="master_plan",
+                description="卷骨架方法论")
+    _disable(project_skills_dir(store), "master_plan")
+
+    assert load_skill_by_dir(store.root, "master_plan", user_dir) is None
+    assert load_skill(store.root, "master_plan", user_dir) is None
+    assert skill_injection(store.root, "task.auto_master_plan", user_dir) == ""
+
+
+def test_load_disabled_project_does_not_fall_through_to_user(store, user_dir):
+    """裁决 1：禁用项目级 → 名字整体关闭，**不得**回落注入同名用户级 skill。"""
+    from harness.skills import load_skill_by_dir
+
+    write_skill(project_skills_dir(store), "master_plan", name="master_plan",
+                description="项目版")
+    write_skill(user_dir, "master_plan", name="master_plan", description="用户版")
+    _disable(project_skills_dir(store), "master_plan")
+
+    assert load_skill_by_dir(store.root, "master_plan", user_dir) is None
+    assert load_skill(store.root, "master_plan", user_dir) is None
+    assert skill_injection(store.root, "task.auto_master_plan", user_dir) == ""
+
+
+def test_meta_name_fallback_respects_disabled(store, user_dir):
+    """目录名 ≠ frontmatter name + 禁用 → frontmatter-name 兜底路径同样被拦。"""
+    write_skill(project_skills_dir(store), "mp", name="master_plan",
+                description="卷骨架方法论")
+    _disable(project_skills_dir(store), "mp")
+
+    assert skill_injection(store.root, "task.auto_master_plan", user_dir) == ""
+    assert load_skill(store.root, "master_plan", user_dir) is None
+
+
+def test_scan_skills_reports_disabled_flag(store, user_dir):
+    """scan_skills 全量返回：禁用项带 disabled=True，未禁用 False。"""
+    write_skill(project_skills_dir(store), "master_plan", name="master_plan")
+    write_skill(project_skills_dir(store), "plan_plots", name="plan_plots")
+    _disable(project_skills_dir(store), "master_plan")
+
+    found = scan_skills(store.root, user_dir)
+
+    assert found["master_plan"].disabled is True
+    assert found["plan_plots"].disabled is False
+
+
+def test_list_skills_tool_filters_disabled(store, default_user_dir):
+    """agent 工具 list_skills 输出不含禁用 skill（对 agent 不可见 = 不会尝试加载）。"""
+    write_skill(project_skills_dir(store), "master_plan", name="master_plan",
+                description="卷骨架方法论")
+    write_skill(project_skills_dir(store), "plan_plots", name="plan_plots",
+                description="情节规划")
+    _disable(project_skills_dir(store), "master_plan")
+
+    out = list_skills(store, {})
+
+    assert "plan_plots" in out
+    assert "master_plan" not in out
+
+
+def test_skill_detail_and_set_skill_disabled_roundtrip(store, user_dir):
+    """skill_detail 无视禁用原样返回；set_skill_disabled 写/删 marker；未知目录 False。"""
+    from harness.skills import set_skill_disabled, skill_detail
+
+    write_skill(project_skills_dir(store), "master_plan", name="master_plan",
+                description="卷骨架方法论")
+
+    assert set_skill_disabled(store.root, "master_plan", True, user_dir) is True
+    marker = project_skills_dir(store) / "master_plan" / ".disabled"
+    assert marker.exists()
+
+    detail = skill_detail(store.root, "master_plan", user_dir)
+    assert detail is not None
+    assert detail.disabled is True
+    assert BODY in detail.body
+
+    assert set_skill_disabled(store.root, "master_plan", False, user_dir) is True
+    assert not marker.exists()
+    assert skill_detail(store.root, "master_plan", user_dir).disabled is False
+
+    assert set_skill_disabled(store.root, "nope", True, user_dir) is False
+    assert skill_detail(store.root, "nope", user_dir) is None
+
+
 def _plot():
     return {"summary": "山村少年入宗门", "seq": 1, "title": "开端"}
 

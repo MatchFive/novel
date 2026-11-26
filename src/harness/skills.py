@@ -51,6 +51,12 @@ log = logging.getLogger("skills")
 #: skill 文件名（目录内的 SKILL.md）
 SKILL_FILE = "SKILL.md"
 
+#: 禁用标记（P43-T1）：skill 目录内放此空文件 = 名字整体关闭——加载全路径
+#: （定向注入 / style 钩子 / agent 工具）视其为不存在，且**不跨 scope 回落**
+#: （禁用项目级不得改注入同名用户级，裁决 1）。web 视图经 ``skill_detail``
+#: 仍可读内容、经 ``set_skill_disabled`` 开关。
+DISABLED_FILE = ".disabled"
+
 #: 项目级 skills 目录（相对项目根）
 PROJECT_SKILLS_DIR = Path(".harness") / "skills"
 
@@ -73,6 +79,7 @@ class Skill:
     scope: str          # "project" | "user"
     path: Path
     body: str
+    disabled: bool = False  # 目录内有 .disabled 标记（P43-T1）
 
 
 def user_skills_dir() -> Path:
@@ -96,7 +103,8 @@ def _read_skill(path: Path, scope: str, default_name: str) -> Skill | None:
         return None
     name = str(meta.get("name") or "").strip() or default_name
     description = str(meta.get("description") or "").strip()
-    return Skill(name=name, description=description, scope=scope, path=path, body=text)
+    return Skill(name=name, description=description, scope=scope, path=path, body=text,
+                 disabled=(path.parent / DISABLED_FILE).exists())
 
 
 def _scan_dir(base: Path, scope: str) -> dict[str, Skill]:
@@ -161,7 +169,8 @@ def load_skill_by_dir(store_root: Path, name: str, user_dir: Path | None = None,
     for base, scope in bases:
         skill = _load_by_dir(base, scope, key)
         if skill is not None:
-            return skill
+            # 禁用 = 名字整体关闭：命中禁用目录即定，不回落后续 scope（P43 裁决 1）
+            return None if skill.disabled else skill
     return None
 
 
@@ -185,6 +194,9 @@ def load_skill(store_root: Path, name: str, user_dir: Path | None = None, *,
         return None
     skill = scan_skills(store_root, user_dir).get(key)
     if skill is not None:
+        if skill.disabled:
+            # 禁用 = 名字整体关闭（P43 裁决 1）：不走 scope 分支、不走目录名兜底
+            return None
         if skill.scope in scopes:
             return skill
         fallback = load_skill_by_dir(store_root, key, user_dir, scopes=("project",))
@@ -228,8 +240,50 @@ def _load_by_meta_name(store_root: Path, name: str, user_dir: Path | None = None
     for base, scope in bases:
         skill = _skill_by_meta_name(base, scope, key)
         if skill is not None:
+            # 同 load_skill_by_dir：禁用即定，不回落（P43 裁决 1）
+            return None if skill.disabled else skill
+    return None
+
+
+def skill_detail(store_root: Path, dirname: str, user_dir: Path | None = None) -> Skill | None:
+    """按**目录名**读一个 skill（项目级优先、用户级兜底）——**无视 disabled 原样返回**。
+
+    web 视图专用（P43）：禁用 skill 的内容也要能看；注入路径请走 ``load_skill_by_dir``
+    （那个会把禁用拦成 None）。
+    """
+    key = str(dirname or "").strip()
+    if not key:
+        return None
+    user_base = Path(user_dir) if user_dir is not None else user_skills_dir()
+    for base, scope in ((Path(store_root) / PROJECT_SKILLS_DIR, "project"),
+                        (user_base, "user")):
+        skill = _load_by_dir(base, scope, key)
+        if skill is not None:
             return skill
     return None
+
+
+def set_skill_disabled(store_root: Path, dirname: str, disabled: bool,
+                       user_dir: Path | None = None) -> bool:
+    """写/删 skill 目录里的 ``.disabled`` 标记（定位顺序同 ``skill_detail``）。
+
+    目录不存在（两级都没有 ``<dirname>/SKILL.md``）→ False，什么都不写。
+    """
+    key = str(dirname or "").strip()
+    if not key:
+        return False
+    user_base = Path(user_dir) if user_dir is not None else user_skills_dir()
+    for base in (Path(store_root) / PROJECT_SKILLS_DIR, user_base):
+        skill_dir = base / key
+        if not (skill_dir / SKILL_FILE).is_file():
+            continue
+        marker = skill_dir / DISABLED_FILE
+        if disabled:
+            marker.touch(exist_ok=True)
+        else:
+            marker.unlink(missing_ok=True)
+        return True
+    return False
 
 
 def skill_injection(root: Path, task_key: str, user_dir: Path | None = None) -> str:
@@ -256,13 +310,17 @@ def skill_injection(root: Path, task_key: str, user_dir: Path | None = None) -> 
 # ------------------------------------------------------------------ 只读工具（零 LLM）
 
 def list_skills(store: ProjectStore, args: dict) -> str:
-    """两级 skill 清单：每行 ``name（scope）：description``；空库如实「无可用 skill」。"""
+    """两级 skill 清单：每行 ``name（scope）：description``；空库如实「无可用 skill」。
+
+    禁用的 skill 对 agent **不可见**（P43：不可见 = 不会尝试加载，加载路径也会拦住）。
+    """
     found = scan_skills(store.root)
-    if not found:
+    visible = [found[name] for name in sorted(found) if not found[name].disabled]
+    if not visible:
         return "无可用 skill"
     return "\n".join(
-        f"{found[name].name}（{found[name].scope}）：{found[name].description or '（无描述）'}"
-        for name in sorted(found))
+        f"{skill.name}（{skill.scope}）：{skill.description or '（无描述）'}"
+        for skill in visible)
 
 
 def read_skill(store: ProjectStore, args: dict) -> str:
