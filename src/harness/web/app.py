@@ -134,6 +134,12 @@ def _get_settings(request: Request) -> Settings:
 _SETTINGS_DEP = Depends(_get_settings)
 
 
+class StyleBody(BaseModel):
+    """文风档案编辑体（P43-T4）：SKILL.md 整文写回（模块级定义，同 WorldEntryBody 注）。"""
+
+    content: str
+
+
 class WorldEntryBody(BaseModel):
     """世界观条目编辑体（P43-T3）：original_title 空=新增、非空=编辑（改题/改分类走删旧添新）。
 
@@ -650,6 +656,23 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
         if not store.delete_world_entry(title):
             raise HTTPException(status_code=404, detail=f"未知条目：{title}")
         return {"deleted": True}
+
+    # ---------------------------------------------------------------- 文风（P43-T4）
+
+    @api.get("/project/{project_id}/style")
+    def get_style(store: ProjectStore = _STORE_DEP) -> dict:
+        return readers.style_view(store)
+
+    @api.put("/project/{project_id}/style")
+    def put_style(body: StyleBody, store: ProjectStore = _STORE_DEP) -> dict:
+        """整文写回文风档案。**无 run-active 守卫**（裁决 3：每拍重读，下一拍生效是特性）。"""
+        if not body.content.strip():
+            raise HTTPException(status_code=400, detail="content 不能为空")
+        try:
+            readers.save_style(store, body.content)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"saved": True}
 
     @api.get("/project/{project_id}/memory")
     def get_memory(store: ProjectStore = _STORE_DEP) -> dict:

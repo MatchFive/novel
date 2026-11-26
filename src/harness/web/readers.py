@@ -17,14 +17,18 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import asdict
 from pathlib import Path
+
+import yaml
 
 from harness.characters import CastMember, blocked_by_chapter, carded_names, collect_candidates
 from harness.memory.store import MemoryStore
 from harness.run.issues import IssuesStore
-from harness.store.frontmatter import FileFormatError
+from harness.store.frontmatter import FileFormatError, split_document
 from harness.store.project import ChapterDoc, ProjectStore
+from harness.stylecollect import STYLE_SKILL_PATH
 from harness.text import strip_edges
 
 __all__ = [
@@ -36,6 +40,9 @@ __all__ = [
     "memory_view",
     "outline_view",
     "save_chapter_body",
+    "save_style",
+    "style_view",
+    "world_view",
 ]
 
 log = logging.getLogger("harness.web.readers")
@@ -267,6 +274,32 @@ def _memories_by_name(store: ProjectStore) -> dict[str, dict]:
 def world_view(store: ProjectStore) -> dict:
     """世界观视图（P43-T3）：``read_world`` 直出（文件内顺序），条目五字段。"""
     return {"entries": store.read_world()}
+
+
+def style_view(store: ProjectStore) -> dict:
+    """文风档案视图（P43-T4）：SKILL.md 全文；不存在 → ``exists False``。"""
+    path = store.root / STYLE_SKILL_PATH
+    if not path.is_file():
+        return {"exists": False, "content": ""}
+    return {"exists": True, "content": path.read_text(encoding="utf-8")}
+
+
+def save_style(store: ProjectStore, content: str) -> None:
+    """整文写回文风 SKILL.md（P43-T4）。
+
+    frontmatter 必须可解析——写坏会让 style 钩子**静默失效**（反目标），故坏
+    frontmatter → ValueError 且**原文件不动**；写盘原子（tmp + ``os.replace``，
+    裁决 3：run 中每拍重读该文件，防半写读）。
+    """
+    try:
+        split_document(content)
+    except (yaml.YAMLError, ValueError) as exc:
+        raise ValueError(f"frontmatter 解析失败：{exc}") from exc
+    path = store.root / STYLE_SKILL_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(content, encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
 
 
 def memory_view(store: ProjectStore) -> dict:
