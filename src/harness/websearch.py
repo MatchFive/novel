@@ -21,8 +21,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -363,6 +365,52 @@ def _parse_mcp_body(resp: httpx.Response) -> dict:
     return last
 
 
+async def _mcp_rpc(proc: asyncio.subprocess.Process, req_id: int, method: str,
+                   params: dict) -> dict | None:
+    """MCP stdio 单次请求：写一行 JSON-RPC，读到**同 id** 的响应为止
+    （中间的服务器通知/日志行跳过）；进程 EOF → None。"""
+    line = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method,
+                       "params": params})  # ensure_ascii 缺省 True：子进程 stdin
+    # 编码随平台（Windows GBK）——纯 ASCII 出站，非 ASCII 走 \uXXXX 转义，跨编码安全。
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(line.encode("utf-8") + b"\n")
+    await proc.stdin.drain()
+    while True:
+        raw = await proc.stdout.readline()
+        if not raw:
+            return None
+        try:
+            msg = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and msg.get("id") == req_id:
+            return msg
+
+
+def _unwrap_mcp_items(result: object) -> list | None:
+    """MCP result.content[*].text → 检索结果数组（统一出口，HTTP/stdio 共用）。
+
+    text 本身是 JSON 数组 → 直接用；是**整包 dict**（minimax 官方 web_search 工具
+    的 {organic, base_resp} 形状）→ 按 organic/search_results 键捞数组；都不是 → None。
+    """
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list):
+        return None
+    text0 = next((str(c.get("text")) for c in content
+                  if isinstance(c, dict) and c.get("type") == "text"), "")
+    try:
+        items = json.loads(text0)
+    except ValueError:
+        log.warning("MCP 检索结果不是 JSON（尝试下一后端）: %s", text0[:80])
+        return None
+    if isinstance(items, dict):
+        for key in ("organic", "search_results"):
+            if isinstance(items.get(key), list):
+                return items[key]
+        return None
+    return items if isinstance(items, list) else None
+
+
 def _digest(results: list[dict]) -> str:
     """检索结果 digest：每条 ``[site] title（date）\\n snippet[:400]\\n url``，总量截 4000。"""
     blocks: list[str] = []
@@ -498,14 +546,21 @@ class WebSearchService:
 
     async def _search_mcp_one(self, server: McpServerConfig,
                               text: str) -> list[object] | None:
-        """一家 MCP 服务：streamable-HTTP JSON-RPC ``tools/call``。
+        """一家 MCP 服务：endpoint（HTTP）或 command（stdio 本地子进程）二选一。"""
+        if server.endpoint:
+            return await self._search_mcp_http(server, text)
+        return await self._search_mcp_stdio(server, text)
+
+    async def _search_mcp_http(self, server: McpServerConfig,
+                               text: str) -> list[object] | None:
+        """HTTP 模式：streamable-HTTP JSON-RPC ``tools/call``。
 
         请求：``POST {endpoint}``，JSON-RPC 2.0，method=``tools/call``，
         params=``{"name": tool, "arguments": {arg: 查询}}``；鉴权头
         ``Authorization: Bearer`` 与 ``X-API-Key`` 双发（各家 MCP 网关口径不一，
         hotspot 系 X-API-Key，其余多 Bearer）；server.api_key 缺省用 [search].api_key。
-        响应兼容 JSON 与 SSE（streamable HTTP 两种合法回包）：取 result.content[*].text
-        → JSON 数组为检索结果。失败降级 None。
+        响应兼容 JSON 与 SSE（streamable HTTP 两种合法回包）。
+        失败降级 None。
         """
         s = self._settings
         assert s is not None
@@ -533,25 +588,57 @@ class WebSearchService:
             log.warning("MCP 检索返回错误（尝试下一后端）: %s",
                         body.get("error") if isinstance(body, dict) else body)
             return None
-        result = body.get("result")
-        content = result.get("content") if isinstance(result, dict) else None
-        if not isinstance(content, list):
-            return None
-        text0 = next((str(c.get("text")) for c in content
-                      if isinstance(c, dict) and c.get("type") == "text"), "")
+        return _unwrap_mcp_items(body.get("result"))
+
+    async def _search_mcp_stdio(self, server: McpServerConfig,
+                                text: str) -> list[object] | None:
+        """stdio 模式（Claude Code 式，2026-11-26 用户拍板「直接一个配置就可以调用」）：
+        按 ``command``/``args``/``env`` 起本地子进程，MCP stdio 握手（initialize →
+        notifications/initialized → tools/call，换行分隔 JSON-RPC），一次调用一个进程。
+
+        失败一律降级 None（不 raise）；超时用 [search].timeout_seconds。
+        """
+        s = self._settings
+        assert s is not None
         try:
-            items = json.loads(text0)
-        except ValueError:
-            log.warning("MCP 检索结果不是 JSON 数组（尝试下一后端）: %s", text0[:80])
+            proc = await asyncio.create_subprocess_exec(
+                server.command, *server.args,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                env={**os.environ, **server.env})
+        except OSError:
+            log.warning("MCP stdio 启动失败（尝试下一后端）: %s", server.command)
             return None
-        if isinstance(items, dict):
-            # 兼容把整包响应塞进 text 的 MCP（minimax 官方 web_search 工具：
-            # content[0].text 是 {organic, base_resp} 整包）——按已知键捞结果数组。
-            for key in ("organic", "search_results"):
-                if isinstance(items.get(key), list):
-                    return items[key]
+        resp: dict | None = None
+        try:
+            async with asyncio.timeout(s.timeout_seconds):
+                init = await _mcp_rpc(proc, 1, "initialize", {
+                    "protocolVersion": "2024-11-05", "capabilities": {},
+                    "clientInfo": {"name": "novel-harness", "version": "0.1"}})
+                if init is None or init.get("error"):
+                    return None
+                proc.stdin.write(
+                    b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+                await proc.stdin.drain()
+                resp = await _mcp_rpc(proc, 2, "tools/call", {
+                    "name": server.tool, "arguments": {server.arg: text}})
+        except (TimeoutError, OSError):
+            log.warning("MCP stdio 调用失败（尝试下一后端）: %s", server.command)
             return None
-        return items if isinstance(items, list) else None
+        finally:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except (TimeoutError, OSError):
+                pass
+        if resp is None or resp.get("error"):
+            log.warning("MCP stdio 返回错误（尝试下一后端）: %s",
+                        (resp or {}).get("error"))
+            return None
+        return _unwrap_mcp_items(resp.get("result"))
 
     # ------------------------------------------------------------------ 核实
 

@@ -35,16 +35,23 @@ class ProviderConfig:
 
 @dataclass
 class McpServerConfig:
-    """一家 streamable-HTTP MCP 检索服务（web_search 的后端之一）。
+    """一家 MCP 检索服务（web_search 的后端之一，两种接入二选一）：
 
-    ``api_key`` 缺省用 ``[search].api_key`` 兜底；``arg`` 是查询参数名
-    （不同 MCP 搜索工具的参数名不一，缺省 "query"）。
+    - **HTTP**：``endpoint`` = streamable-HTTP 端点（``api_key`` 缺省用
+      ``[search].api_key`` 兜底）；
+    - **stdio**（Claude Code 式，2026-11-26 用户拍板）：``command``/``args``/``env``
+      ——直接起本地子进程（如 ``uvx minimax-coding-plan-mcp``），一次调用一个进程。
+
+    ``arg`` 是查询参数名（不同 MCP 搜索工具的参数名不一，缺省 "query"）。
     """
 
-    endpoint: str
     tool: str
+    endpoint: str = ""
     api_key: str = ""
     arg: str = "query"
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -147,17 +154,30 @@ def _load_mcp_servers(raw_search: dict) -> list[McpServerConfig]:
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             raise TypeError(f"[search] mcp_servers[{i}] 必须是表")
-        unknown = [k for k in item if k not in ("endpoint", "tool", "api_key", "arg")]
+        unknown = [k for k in item if k not in ("endpoint", "tool", "api_key", "arg",
+                                                "command", "args", "env")]
         if unknown:
             raise ValueError(
                 f"[search] mcp_servers[{i}] 含未知字段: {', '.join(sorted(unknown))}")
         endpoint = str(item.get("endpoint") or "").strip()
+        command = str(item.get("command") or "").strip()
         tool = str(item.get("tool") or "").strip()
-        if not endpoint or not tool:
-            raise ValueError(f"[search] mcp_servers[{i}] 的 endpoint/tool 不能为空")
+        if not tool:
+            raise ValueError(f"[search] mcp_servers[{i}] 的 tool 不能为空")
+        if bool(endpoint) == bool(command):
+            raise ValueError(
+                f"[search] mcp_servers[{i}] 必须二选一：endpoint（HTTP）或 command（stdio）")
+        args = item.get("args") or []
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise ValueError(f"[search] mcp_servers[{i}] 的 args 必须是字符串数组")
+        env = item.get("env") or {}
+        if not isinstance(env, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+            raise ValueError(f"[search] mcp_servers[{i}] 的 env 必须是字符串表")
         out.append(McpServerConfig(
-            endpoint=endpoint, tool=tool,
-            api_key=str(item.get("api_key") or ""), arg=str(item.get("arg") or "query")))
+            tool=tool, endpoint=endpoint,
+            api_key=str(item.get("api_key") or ""), arg=str(item.get("arg") or "query"),
+            command=command, args=list(args), env=dict(env)))
     return out
 
 

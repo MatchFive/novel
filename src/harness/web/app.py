@@ -173,10 +173,14 @@ class ProviderBody(BaseModel):
 
 
 class McpServerBody(BaseModel):
-    """一家 streamable-HTTP MCP 检索服务（api_key 缺省用 search.api_key 兜底）。"""
+    """一家 MCP 检索服务：HTTP（endpoint）或 stdio（command/args/env，Claude Code 式）
+    二选一；api_key 缺省用 search.api_key 兜底。"""
 
-    endpoint: str
     tool: str
+    endpoint: str = ""
+    command: str = ""
+    args: list[str] = []
+    env: dict[str, str] = {}
     api_key: str = ""
     arg: str = "query"
 
@@ -245,10 +249,11 @@ def _validate_config_body(body: ConfigBody) -> str | None:
             if not body.search.mcp_servers:
                 return 'provider 为 "mcp" 时 mcp_servers 至少配一家'
             for i, srv in enumerate(body.search.mcp_servers):
-                if not srv.endpoint.strip():
-                    return f"mcp_servers[{i}] 的 endpoint 不能为空"
                 if not srv.tool.strip():
                     return f"mcp_servers[{i}] 的 tool 不能为空"
+                if bool(srv.endpoint.strip()) == bool(srv.command.strip()):
+                    return (f"mcp_servers[{i}] 必须二选一：endpoint（HTTP）"
+                            f"或 command（stdio 本地命令）")
     return None
 
 
@@ -291,7 +296,9 @@ def _config_view(settings: Settings) -> dict:
                     "limit": s.limit, "timeout_seconds": s.timeout_seconds,
                     "followup_rounds": s.followup_rounds,
                     "mcp_servers": [{"endpoint": m.endpoint, "tool": m.tool,
-                                     "api_key": m.api_key, "arg": m.arg}
+                                     "api_key": m.api_key, "arg": m.arg,
+                                     "command": m.command, "args": list(m.args),
+                                     "env": dict(m.env)}
                                     for m in s.mcp_servers]}
                    if (s := settings.search) else None),
     }

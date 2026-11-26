@@ -32,10 +32,13 @@ const EMPTY_SEARCH: SearchEntry = {
   limit: 5,
   timeout_seconds: 15,
   followup_rounds: 2,
-  mcp_servers: [{ endpoint: "", tool: "search_web", api_key: "", arg: "query" }],
+  mcp_servers: [emptyMcpServer()],
 };
 
-const EMPTY_MCP_SERVER: McpServerEntry = { endpoint: "", tool: "search_web", api_key: "", arg: "query" };
+function emptyMcpServer(): McpServerEntry {
+  return { tool: "web_search", endpoint: "", command: "", args: [], env: {},
+           api_key: "", arg: "query" };
+}
 
 /** search provider 选项（与 websearch.py 分支口径一致：minimax_api ≡ minimax 别名）。 */
 const SEARCH_PROVIDERS = ["kimi_api", "minimax", "mcp"] as const;
@@ -334,7 +337,7 @@ export function Settings() {
                     onClick={() =>
                       setSearch((s) => ({
                         ...s,
-                        mcp_servers: [...s.mcp_servers, { ...EMPTY_MCP_SERVER }],
+                        mcp_servers: [...s.mcp_servers, emptyMcpServer()],
                       }))
                     }
                   >
@@ -342,74 +345,22 @@ export function Settings() {
                   </button>
                 </div>
                 {search.mcp_servers.map((srv, i) => (
-                  <div className="mcp-server-row" key={i}>
-                    <label>
-                      端点（streamable HTTP）
-                      <input
-                        value={srv.endpoint}
-                        placeholder="https://api.minimax.cn/mcp"
-                        onChange={(e) =>
-                          setSearch((s) => ({
-                            ...s,
-                            mcp_servers: s.mcp_servers.map((x, j) =>
-                              j === i ? { ...x, endpoint: e.target.value } : x),
-                          }))
-                        }
-                      />
-                    </label>
-                    <label>
-                      工具名
-                      <input
-                        value={srv.tool}
-                        placeholder="search_web"
-                        onChange={(e) =>
-                          setSearch((s) => ({
-                            ...s,
-                            mcp_servers: s.mcp_servers.map((x, j) =>
-                              j === i ? { ...x, tool: e.target.value } : x),
-                          }))
-                        }
-                      />
-                    </label>
-                    <label>
-                      查询参数名（默认 query）
-                      <input
-                        value={srv.arg}
-                        onChange={(e) =>
-                          setSearch((s) => ({
-                            ...s,
-                            mcp_servers: s.mcp_servers.map((x, j) =>
-                              j === i ? { ...x, arg: e.target.value } : x),
-                          }))
-                        }
-                      />
-                    </label>
-                    <label>
-                      api_key（可空=用段级 key）
-                      <input
-                        value={srv.api_key}
-                        onChange={(e) =>
-                          setSearch((s) => ({
-                            ...s,
-                            mcp_servers: s.mcp_servers.map((x, j) =>
-                              j === i ? { ...x, api_key: e.target.value } : x),
-                          }))
-                        }
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn-ghost provider-remove"
-                      onClick={() =>
-                        setSearch((s) => ({
-                          ...s,
-                          mcp_servers: s.mcp_servers.filter((_, j) => j !== i),
-                        }))
-                      }
-                    >
-                      删除
-                    </button>
-                  </div>
+                  <McpServerRow
+                    key={i}
+                    srv={srv}
+                    onChange={(next) =>
+                      setSearch((s) => ({
+                        ...s,
+                        mcp_servers: s.mcp_servers.map((x, j) => (j === i ? next : x)),
+                      }))
+                    }
+                    onRemove={() =>
+                      setSearch((s) => ({
+                        ...s,
+                        mcp_servers: s.mcp_servers.filter((_, j) => j !== i),
+                      }))
+                    }
+                  />
                 ))}
               </div>
             )}
@@ -455,6 +406,111 @@ export function Settings() {
       </div>
       {notice && <p className="settings-notice">{notice}</p>}
       {error && <p className="error-text">{error}</p>}
+    </div>
+  );
+}
+
+/** 一家 MCP 服务器的行编辑器：HTTP（endpoint）与 stdio（command/args/env，
+ * Claude Code 式）二选一；args 空格分隔、env 用 "K=V; K2=V2" 文本编辑。 */
+function McpServerRow({ srv, onChange, onRemove }: {
+  srv: McpServerEntry;
+  onChange: (next: McpServerEntry) => void;
+  onRemove: () => void;
+}) {
+  const mode: "http" | "stdio" = srv.command.trim() ? "stdio" : "http";
+  const envText = Object.entries(srv.env).map(([k, v]) => `${k}=${v}`).join("; ");
+
+  function parseEnv(text: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const pair of text.split(";")) {
+      const idx = pair.indexOf("=");
+      if (idx > 0) out[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
+    }
+    return out;
+  }
+
+  return (
+    <div className="mcp-server-row">
+      <label>
+        接入方式
+        <select
+          value={mode}
+          onChange={(e) =>
+            onChange(e.target.value === "stdio"
+              ? { ...srv, endpoint: "", command: srv.command || "uvx" }
+              : { ...srv, command: "", args: [], env: {} })
+          }
+        >
+          <option value="http">HTTP 端点</option>
+          <option value="stdio">本地命令（stdio）</option>
+        </select>
+      </label>
+      {mode === "http" ? (
+        <>
+          <label>
+            端点（streamable HTTP）
+            <input
+              value={srv.endpoint}
+              placeholder="https://your-host/mcp"
+              onChange={(e) => onChange({ ...srv, endpoint: e.target.value })}
+            />
+          </label>
+          <label>
+            api_key（可空=用段级 key）
+            <input
+              value={srv.api_key}
+              onChange={(e) => onChange({ ...srv, api_key: e.target.value })}
+            />
+          </label>
+        </>
+      ) : (
+        <>
+          <label>
+            命令
+            <input
+              value={srv.command}
+              placeholder="uvx"
+              onChange={(e) => onChange({ ...srv, command: e.target.value })}
+            />
+          </label>
+          <label>
+            参数（空格分隔）
+            <input
+              value={srv.args.join(" ")}
+              placeholder="minimax-coding-plan-mcp"
+              onChange={(e) =>
+                onChange({ ...srv, args: e.target.value.split(/\s+/).filter(Boolean) })
+              }
+            />
+          </label>
+          <label>
+            环境变量（K=V; K2=V2）
+            <input
+              value={envText}
+              placeholder="MINIMAX_API_KEY=sk-...; MINIMAX_API_HOST=https://api.minimax.cn"
+              onChange={(e) => onChange({ ...srv, env: parseEnv(e.target.value) })}
+            />
+          </label>
+        </>
+      )}
+      <label>
+        工具名
+        <input
+          value={srv.tool}
+          placeholder="web_search"
+          onChange={(e) => onChange({ ...srv, tool: e.target.value })}
+        />
+      </label>
+      <label>
+        查询参数名（默认 query）
+        <input
+          value={srv.arg}
+          onChange={(e) => onChange({ ...srv, arg: e.target.value })}
+        />
+      </label>
+      <button type="button" className="btn-ghost provider-remove" onClick={onRemove}>
+        删除
+      </button>
     </div>
   );
 }

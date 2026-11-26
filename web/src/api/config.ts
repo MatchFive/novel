@@ -12,10 +12,14 @@ export interface ProviderEntry {
   pro: string;
 }
 
-/** 一家 streamable-HTTP MCP 检索服务（api_key 缺省用 search.api_key 兜底）。 */
+/** 一家 MCP 检索服务：HTTP（endpoint）或 stdio（command/args/env，Claude Code 式）
+ * 二选一；api_key 缺省用 search.api_key 兜底。 */
 export interface McpServerEntry {
-  endpoint: string;
   tool: string;
+  endpoint: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
   api_key: string;
   arg: string;
 }

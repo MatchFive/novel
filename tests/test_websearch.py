@@ -673,6 +673,97 @@ async def test_mcp_whole_envelope_in_text_unwrapped(tmp_path):
     assert results[0]["url"] == "https://c.test/3"   # link → url 归一
 
 
+# ---------------------------------------------------------------- MCP stdio（Claude Code 式）
+# （2026-11-26 用户拍板「直接一个配置就可以调用」：mcp_servers 配 command/args/env
+# 即起本地子进程跑 MCP stdio 握手——uvx minimax-coding-plan-mcp 同款接法。）
+
+#: 假 MCP stdio 服务器：initialize 回握手、tools/call 把收到的 query 回声进结果。
+FAKE_MCP_STDIO = r"""
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        out = {"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "serverInfo": {"name": "fake", "version": "0"}}}
+    elif method == "tools/call":
+        q = msg["params"]["arguments"].get("query", "")
+        items = [{"title": "回声:" + q, "url": "https://x.test/1", "snippet": "s",
+                  "date": "", "site_name": "t"}]
+        out = {"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "content": [{"type": "text",
+                         "text": json.dumps(items, ensure_ascii=False)}]}}
+    else:
+        continue
+    # ensure_ascii=True：子进程 stdout 编码随平台（Windows GBK）——纯 ASCII 输出
+    # 跨编码安全；真服务器同理应输出 ASCII-safe JSON。
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"""
+
+
+async def test_mcp_stdio_handshake_and_result(tmp_path):
+    """stdio 模式：起本地子进程完成 initialize → initialized → tools/call，
+    query 按 arg 名传入，结果解析归一（真子进程，非 mock——协议路径全走到）。"""
+    import sys
+    settings = SearchSettings(provider="mcp", timeout_seconds=30, mcp_servers=[
+        mcp_server(endpoint="", tool="web_search", command=sys.executable,
+                   args=["-c", FAKE_MCP_STDIO])])
+    svc, _llm, _c = make_service(settings, [], [], tmp_path=tmp_path)
+    results = await svc.search("莫扎特")
+    assert results and results[0]["title"] == "回声:莫扎特"
+    assert results[0]["url"] == "https://x.test/1"
+
+
+async def test_mcp_stdio_spawn_failure_degrades(tmp_path):
+    """命令不存在 → 降级空列表（不 raise），继续走下一家后端。"""
+    settings = SearchSettings(provider="mcp", timeout_seconds=10, mcp_servers=[
+        mcp_server(endpoint="", command="harness-no-such-command-xyz"),
+        mcp_server()])
+    svc, _llm, calls = make_service(settings, [], [mcp_json_results()],
+                                    tmp_path=tmp_path)
+    results = await svc.search("莫扎特")
+    assert len(calls) == 1                          # stdio 挂了，HTTP 那家被调
+    assert results and results[0]["title"] == "莫扎特生平"
+
+
+def test_search_settings_mcp_stdio_fields_load(tmp_path):
+    """[[search.mcp_servers]] 的 command/args/env（Claude Code 式配置）全量加载。"""
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        'library_root = "/tmp/x"\n'
+        '[search]\nprovider = "mcp"\n'
+        '[[search.mcp_servers]]\n'
+        'command = "uvx"\nargs = ["minimax-coding-plan-mcp"]\n'
+        'env = { MINIMAX_API_KEY = "sk-test", MINIMAX_API_HOST = "https://api.minimax.cn" }\n'
+        'tool = "web_search"\n', encoding="utf-8")
+    settings = load_settings(global_path=cfg)
+    srv = settings.search.mcp_servers[0]
+    assert srv.command == "uvx" and srv.endpoint == ""
+    assert srv.args == ["minimax-coding-plan-mcp"]
+    assert srv.env["MINIMAX_API_KEY"] == "sk-test"
+    assert srv.arg == "query"     # 缺省
+
+
+def test_search_settings_mcp_endpoint_xor_command(tmp_path):
+    """endpoint 与 command 必须二选一：都填/都不填 → ValueError 响亮失败。"""
+    import pytest
+    both = tmp_path / "both.toml"
+    both.write_text(
+        '[search]\n[[search.mcp_servers]]\nendpoint = "https://x/mcp"\n'
+        'command = "uvx"\ntool = "t"\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_settings(global_path=both)
+    neither = tmp_path / "neither.toml"
+    neither.write_text('[search]\n[[search.mcp_servers]]\ntool = "t"\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_settings(global_path=neither)
+
+
 # ---------------------------------------------------------------- MCP provider
 # （2026-11-26 用户拍板「通用 MCP 模式」：provider=mcp 走 streamable-HTTP JSON-RPC
 # tools/call；mcp_servers 可配多家——MiniMax 官方托管/自部署/任意 MCP 搜索服务——
