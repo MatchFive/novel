@@ -26,6 +26,7 @@ import yaml
 from harness.characters import CastMember, blocked_by_chapter, carded_names, collect_candidates
 from harness.memory.store import MemoryStore
 from harness.run.issues import IssuesStore
+from harness.skills import TARGETED_INJECT, scan_skills, skill_detail
 from harness.store.frontmatter import FileFormatError, split_document
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.stylecollect import STYLE_SKILL_PATH
@@ -41,6 +42,8 @@ __all__ = [
     "outline_view",
     "save_chapter_body",
     "save_style",
+    "skill_detail_view",
+    "skills_view",
     "style_view",
     "world_view",
 ]
@@ -300,6 +303,43 @@ def save_style(store: ProjectStore, content: str) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(content, encoding="utf-8", newline="\n")
     os.replace(tmp, path)
+
+
+#: TARGETED_INJECT 反映射：skill 名 → task_key（injection 标注用，P43-T5）。
+_TARGETED_BY_SKILL = {skill_name: task_key for task_key, skill_name in TARGETED_INJECT.items()}
+
+
+def _injection_label(dirname: str, name: str) -> str:
+    """注入点标注：目录名与 frontmatter name 两口径都算（TARGETED_INJECT 查找同口径）。"""
+    for key in (dirname, name):
+        if key == "style":
+            return "文风钩子（写作时注入）"
+        if key in _TARGETED_BY_SKILL:
+            return f"定向注入：{_TARGETED_BY_SKILL[key]}"
+    return "agent 可按需加载"
+
+
+def skills_view(store: ProjectStore) -> dict:
+    """Skills 清单视图（P43-T5）：两级全量（含禁用带标志），**目录名为身份键**（裁决 2）。"""
+    found = scan_skills(store.root)
+    items = []
+    for key in sorted(found):
+        skill = found[key]
+        dirname = skill.path.parent.name
+        items.append({"dir": dirname, "name": skill.name,
+                      "description": skill.description, "scope": skill.scope,
+                      "disabled": skill.disabled,
+                      "injection": _injection_label(dirname, skill.name)})
+    return {"skills": items}
+
+
+def skill_detail_view(store: ProjectStore, dirname: str) -> dict | None:
+    """单 skill 详情（含 SKILL.md 全文）——禁用也可见内容；未知目录 → None。"""
+    skill = skill_detail(store.root, dirname)
+    if skill is None:
+        return None
+    return {"dir": skill.path.parent.name, "name": skill.name, "scope": skill.scope,
+            "disabled": skill.disabled, "body": skill.body}
 
 
 def memory_view(store: ProjectStore) -> dict:

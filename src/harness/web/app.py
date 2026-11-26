@@ -134,6 +134,12 @@ def _get_settings(request: Request) -> Settings:
 _SETTINGS_DEP = Depends(_get_settings)
 
 
+class SkillToggleBody(BaseModel):
+    """skill 启停体（P43-T5）：disabled=true 写 .disabled 标记、false 删除。"""
+
+    disabled: bool
+
+
 class StyleBody(BaseModel):
     """文风档案编辑体（P43-T4）：SKILL.md 整文写回（模块级定义，同 WorldEntryBody 注）。"""
 
@@ -673,6 +679,30 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"saved": True}
+
+    # ---------------------------------------------------------------- Skills（P43-T5）
+
+    @api.get("/project/{project_id}/skills")
+    def get_skills(store: ProjectStore = _STORE_DEP) -> dict:
+        return readers.skills_view(store)
+
+    @api.get("/project/{project_id}/skills/{dirname}")
+    def get_skill_detail(dirname: str, store: ProjectStore = _STORE_DEP) -> dict:
+        """skill 详情（含全文）——身份键 = 目录名（裁决 2）；禁用也可见。"""
+        view = readers.skill_detail_view(store, dirname)
+        if view is None:
+            raise HTTPException(status_code=404, detail=f"未知 skill：{dirname}")
+        return view
+
+    @api.post("/project/{project_id}/skills/{dirname}/toggle")
+    def post_skill_toggle(dirname: str, body: SkillToggleBody,
+                          store: ProjectStore = _STORE_DEP) -> dict:
+        """启停：禁用后注入全路径（文风钩子/定向注入/agent 加载）视其为不存在。"""
+        from harness.skills import set_skill_disabled
+
+        if not set_skill_disabled(store.root, dirname, body.disabled):
+            raise HTTPException(status_code=404, detail=f"未知 skill：{dirname}")
+        return {"dir": dirname, "disabled": body.disabled}
 
     @api.get("/project/{project_id}/memory")
     def get_memory(store: ProjectStore = _STORE_DEP) -> dict:
