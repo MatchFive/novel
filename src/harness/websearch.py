@@ -412,7 +412,8 @@ class WebSearchService:
             await self._http.aclose()
             self._http = None
 
-    async def _post(self, url: str, payload: dict) -> dict:
+    async def _post(self, url: str, payload: dict, *,
+                    extra_headers: dict | None = None) -> dict:
         client = self._client()
         if client is None:
             return {}
@@ -422,6 +423,8 @@ class WebSearchService:
             # seed 同款：带鉴权头（此前**从不发送** → 真调用一律 401）。
             # api_key 为空时不带该头——不发空的 ``Bearer ``。
             headers["Authorization"] = f"Bearer {api_key}"
+        if extra_headers:
+            headers.update(extra_headers)
         try:
             resp = await client.post(url, json=payload, headers=headers)
             resp.raise_for_status()
@@ -461,7 +464,10 @@ class WebSearchService:
         if s.provider in ("minimax", "minimax_api"):
             url = f"{base}/v1/coding_plan/search"
             payload = {"q": text}
-            raw = await self._post(url, payload)
+            # MM-API-Source（2026-11-26 官方 minimax-coding-plan-mcp v0.0.5 源码取证）：
+            # 官方客户端固定带这个头；缺它服务端鉴权即 1004 login fail。
+            raw = await self._post(url, payload,
+                                   extra_headers={"MM-API-Source": "Minimax-MCP"})
             items = raw.get("organic") if isinstance(raw, dict) else None
         elif s.provider == "mcp":
             # 通用 MCP 模式（2026-11-26 用户拍板）：streamable-HTTP JSON-RPC tools/call，
@@ -537,6 +543,13 @@ class WebSearchService:
             items = json.loads(text0)
         except ValueError:
             log.warning("MCP 检索结果不是 JSON 数组（尝试下一后端）: %s", text0[:80])
+            return None
+        if isinstance(items, dict):
+            # 兼容把整包响应塞进 text 的 MCP（minimax 官方 web_search 工具：
+            # content[0].text 是 {organic, base_resp} 整包）——按已知键捞结果数组。
+            for key in ("organic", "search_results"):
+                if isinstance(items.get(key), list):
+                    return items[key]
             return None
         return items if isinstance(items, list) else None
 

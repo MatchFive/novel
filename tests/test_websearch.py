@@ -640,6 +640,39 @@ async def test_minimax_api_alias_dispatches_to_minimax_endpoint(tmp_path):
     assert json.loads(calls[0].content) == {"q": "测试查询"}
 
 
+async def test_minimax_sends_mm_api_source_header(tmp_path):
+    """minimax 分支必须带 ``MM-API-Source: Minimax-MCP``——官方 minimax-coding-plan-mcp
+    v0.0.5 源码取证（client.py session headers）；缺它服务端鉴权 1004 login fail。"""
+    settings = SearchSettings(provider="minimax", base_url="https://api.test",
+                              api_key="k")
+    svc, _llm, calls = make_service(settings, [], [minimax_results()], tmp_path=tmp_path)
+    await svc.search("莫扎特")
+    assert calls[0].headers.get("MM-API-Source") == "Minimax-MCP"
+    # kimi 分支不带这个头（kimi 端点不认识它，别乱发）
+    settings2 = SearchSettings(provider="kimi_api", base_url="https://api.test",
+                               api_key="k")
+    svc2, _llm2, calls2 = make_service(settings2, [], [kimi_results()],
+                                       tmp_path=tmp_path)
+    await svc2.search("莫扎特")
+    assert "mm-api-source" not in calls2[0].headers
+
+
+async def test_mcp_whole_envelope_in_text_unwrapped(tmp_path):
+    """MCP 工具把**整包响应**（含 organic/search_results 键的 dict）塞进 text 时
+    也要捞出结果数组——minimax 官方 web_search 工具即此形状。"""
+    envelope = {"jsonrpc": "2.0", "id": 1, "result": {
+        "content": [{"type": "text", "text": json.dumps({
+            "organic": [{"title": "莫扎特生平", "link": "https://c.test/3",
+                         "snippet": "1756年生", "date": "2024-05"}],
+            "base_resp": {"status_code": 0, "status_msg": ""}},
+            ensure_ascii=False)}]}}
+    settings = SearchSettings(provider="mcp", mcp_servers=[mcp_server()])
+    svc, _llm, _c = make_service(settings, [], [envelope], tmp_path=tmp_path)
+    results = await svc.search("莫扎特")
+    assert results and results[0]["title"] == "莫扎特生平"
+    assert results[0]["url"] == "https://c.test/3"   # link → url 归一
+
+
 # ---------------------------------------------------------------- MCP provider
 # （2026-11-26 用户拍板「通用 MCP 模式」：provider=mcp 走 streamable-HTTP JSON-RPC
 # tools/call；mcp_servers 可配多家——MiniMax 官方托管/自部署/任意 MCP 搜索服务——
