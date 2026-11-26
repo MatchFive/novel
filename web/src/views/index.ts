@@ -8,6 +8,7 @@ import { Prose } from "./Prose";
 import { Characters } from "./Characters";
 import { World } from "./World";
 import { Style } from "./Style";
+import { Skills } from "./Skills";
 import { Memory } from "./Memory";
 import { Issues } from "./Issues";
 import { Settings } from "./Settings";
@@ -20,6 +21,7 @@ export type ViewKey =
   | "characters"
   | "world"
   | "style"
+  | "skills"
   | "memory"
   | "issues"
   | "settings";
@@ -32,6 +34,7 @@ export const VIEWS: Record<ViewKey, ComponentType> = {
   characters: Characters,
   world: World,
   style: Style,
+  skills: Skills,
   memory: Memory,
   issues: Issues,
   settings: Settings,

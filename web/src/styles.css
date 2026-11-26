@@ -1853,3 +1853,78 @@ h4 {
   border-radius: 8px;
   resize: vertical;
 }
+
+/* ---------------------------------------------------------------- Skills（P43-T8） */
+
+.skill-row {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+
+.skill-row.skill-disabled {
+  opacity: 0.6;
+}
+
+.skill-row-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.skill-name {
+  font-weight: 600;
+}
+
+.skill-injection {
+  font-size: 12px;
+}
+
+.skill-description {
+  margin: 4px 0;
+  font-size: 13px;
+}
+
+.skill-row-actions {
+  display: flex;
+  gap: 14px;
+  align-items: baseline;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.skill-toggle {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.skill-user-note {
+  font-size: 12px;
+}
+
+.skill-body {
+  white-space: pre-wrap;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  background: #f7f7f5;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-top: 6px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.badge.scope-project {
+  background: #e0f0e4;
+  color: #2c6e3f;
+}
+
+.badge.scope-user {
+  background: #e4ecf7;
+  color: #34517a;
+}
