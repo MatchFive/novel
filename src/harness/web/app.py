@@ -140,6 +140,16 @@ class SkillToggleBody(BaseModel):
     disabled: bool
 
 
+def _rmtree_force_writable(func, path, _exc_info) -> None:
+    """``shutil.rmtree`` 的 onexc 回调（2026-11-27 用户实测 WinError 5）：项目带
+    .git（P35 快照），git objects 在 Windows 上是只读文件——去只读后重试该操作。"""
+    import os
+    import stat
+
+    os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    func(path)
+
+
 class StyleBody(BaseModel):
     """文风档案编辑体（P43-T4）：SKILL.md 整文写回（模块级定义，同 WorldEntryBody 注）。"""
 
@@ -449,7 +459,7 @@ def create_app(settings: Settings, *, poll_interval: float = 0.5,
             return JSONResponse(status_code=409, content={"error": "busy"})
         import shutil
         try:
-            shutil.rmtree(info.path)
+            shutil.rmtree(info.path, onexc=_rmtree_force_writable)
         except OSError as exc:
             return JSONResponse(status_code=500, content={"error": f"删除失败：{exc}"})
         request.app.state.sessions.pop(project_id, None)

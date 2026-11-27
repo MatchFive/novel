@@ -55,6 +55,27 @@ def test_delete_unknown_project_404(tmp_path):
     assert resp.status_code == 404
 
 
+def test_delete_project_with_readonly_git_objects(tmp_path):
+    """2026-11-27 用户实测 WinError 5：项目带 .git（P35 快照），git objects 在
+    Windows 上是**只读文件**，裸 shutil.rmtree 拒绝访问 → 删除 500。删除必须
+    对只读文件去只读后重试。"""
+    import os
+    import stat
+
+    client, novels = _client(tmp_path)
+    pid = _mk(client, "带git的书")
+    obj = novels / pid / ".git" / "objects" / "0a"
+    obj.mkdir(parents=True)
+    blob = obj / "777fd8cf95e74df8ea5cd1b926efb2eb5c8e20"
+    blob.write_text("blob", encoding="utf-8")
+    os.chmod(blob, stat.S_IREAD)  # git object 的只读属性
+
+    resp = client.delete(f"/api/projects/{pid}")
+
+    assert resp.status_code == 200 and resp.json() == {"ok": True}
+    assert not (novels / pid).exists()
+
+
 def test_delete_refused_while_run_alive(tmp_path, monkeypatch):
     """run 在飞时删除 → 409（run 正写着要被删的目录）。"""
     client, _novels = _client(tmp_path)
