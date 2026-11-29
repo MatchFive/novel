@@ -128,7 +128,9 @@ export function Settings() {
           return 'provider 为 "mcp" 时至少配一家 MCP 服务器';
         for (let i = 0; i < search.mcp_servers.length; i++) {
           const srv = search.mcp_servers[i];
-          if (!srv.endpoint.trim()) return `MCP 服务器 #${i + 1} 的端点不能为空`;
+          // 与后端 _validate_config_body 同口径：endpoint（HTTP）/ command（stdio）二选一
+          if (Boolean(srv.endpoint.trim()) === Boolean(srv.command.trim()))
+            return `MCP 服务器 #${i + 1} 必须二选一：端点（HTTP）或命令（stdio）`;
           if (!srv.tool.trim()) return `MCP 服务器 #${i + 1} 的工具名不能为空`;
         }
       }
