@@ -313,3 +313,24 @@ class TestBeatExpectedWords:
         beats = [{"event": "a"}, {"event": "b"}]
         out = pure.backfill_beat_words(beats, 3500)
         assert [b["expected_words"] for b in out] == [1750, 1750]
+
+
+class TestSplitOverflow:
+    def test_split_overflow_moves_tail_beats_under_line(self):
+        beats = [{"event": str(i), "expected_words": 800} for i in range(7)]  # Σ5600 > 4200
+        kept, moved = pure.split_overflow(beats, 3500, min_keep=4)
+        assert [b["event"] for b in kept] == ["0", "1", "2", "3", "4"]   # 4000 ≤ 4200
+        assert [b["event"] for b in moved] == ["5", "6"]
+
+    def test_split_overflow_respects_min_keep_over_line(self):
+        beats = [{"event": str(i), "expected_words": 1500} for i in range(5)]  # Σ7500
+        kept, moved = pure.split_overflow(beats, 3500, min_keep=4)
+        assert len(kept) == 4 and len(moved) == 1   # 到 min_keep 即停，接受超线
+
+    def test_split_overflow_no_overflow_returns_all(self):
+        beats = [{"event": "a", "expected_words": 1000}, {"event": "b", "expected_words": 900}]
+        kept, moved = pure.split_overflow(beats, 3500, min_keep=4)
+        assert moved == [] and kept == beats
+
+    def test_budget_line_factor(self):
+        assert pure.budget_line(3500) == 4200

@@ -16,6 +16,7 @@ __all__ = [
     "BEATS_MIN_CAP",
     "BEATS_MIN_FLOOR",
     "BEATS_MIN_PER_WORDS",
+    "BUDGET_LINE_FACTOR",
     "DEFAULT_TARGET_WORDS",
     "DEFAULT_TOTAL_CHAPTERS",
     "GROUP_OVER_FACTOR",
@@ -28,6 +29,7 @@ __all__ = [
     "anchor_chars",
     "backfill_beat_words",
     "beats_thin_note",
+    "budget_line",
     "character_digest",
     "clean_beats",
     "clean_units",
@@ -39,6 +41,7 @@ __all__ = [
     "min_units",
     "scale_block",
     "slim_unit",
+    "split_overflow",
     "story_block",
     "strip_chapter_prefix",
     "strip_chapter_range",
@@ -174,6 +177,34 @@ def backfill_beat_words(beats: list[dict], target: int) -> list[dict]:
     for b in missing:
         b["expected_words"] = per
     return beats
+
+
+#: 章内容量预算线系数（P44 设计裁决 1）：Σ 拍预估 > target×1.2 触发尾部下移。
+BUDGET_LINE_FACTOR = 1.2
+
+
+def budget_line(target: int) -> int:
+    """本章拍预估合计的预算线：``target × 1.2``（3500 → 4200，低于 5000 硬顶留浮动态）。"""
+    return int(int(target) * BUDGET_LINE_FACTOR)
+
+
+def split_overflow(beats: list[dict], target: int,
+                   min_keep: int) -> tuple[list[dict], list[dict]]:
+    """Σ 拍预估超预算线 → 从尾部整拍移出，直到 ≤ 线**或**留下拍数 == ``min_keep``。
+
+    保留下限优先于预算线（移到 min_keep 仍超线即停，接受超线由调用方注记）。
+    返回 (留, 移)——两 list 顺接 == 原顺序全量（拍只移不丢不重）。
+    调用方契约：先 ``backfill_beat_words``（缺预估按 0 计会低估 Σ）。
+    """
+    line = budget_line(target)
+    kept = list(beats)
+    moved: list[dict] = []
+    total = sum(int(b.get("expected_words") or 0) for b in kept)
+    while total > line and len(kept) > min_keep:
+        tail = kept.pop()
+        total -= int(tail.get("expected_words") or 0)
+        moved.insert(0, tail)
+    return kept, moved
 
 
 def _unit_words(u: dict) -> int:
