@@ -101,12 +101,14 @@ from harness.writing.context import (
 )
 from harness.writing.flavor import FlavorReport, detect
 from harness.writing.pure import (
+    BEAT_REWRITE_MAX,
     LENGTH_SHORT_FACTOR,
     REPORT_ONLY_TYPES,
     TAIL_BEAT,
     TAIL_PREV_CHAPTER,
     WRITING_ROUTING,
     apply_replace_issues,
+    beat_over_line,
     beat_word_budgets,
     length_cap,
     max_chars_beat,
@@ -461,6 +463,12 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
     web_facts = await asyncio.to_thread(_web_facts_block, store, doc, beats)
 
     # ---------------- ② 逐拍流式写作（draft_progress 节流上屏；空拍跳过） ----------------
+    # revise 模块提前到 ② 之前 import（P45 拍级重写要用；⑤ 修正/⑥ 去味共用同一判定）
+    revise_mod = None
+    try:
+        from harness.writing import revise as revise_mod
+    except ImportError:
+        pass
     budgets = beat_word_budgets(target, beats)
     tier, temp, mt = WRITING_ROUTING["task.draft_continue"]
     model = _tier_model(provider, tier)
@@ -491,6 +499,31 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
             return False, reason, usage_all, "", ""
         if not beat_text.strip():
             continue
+        # P45 拍级长度执行：超线 → **重写该拍**（≤BEAT_REWRITE_MAX 次，用户 2026-11-30
+        # 「重写，不要截停」）；只采纳更短的稿（单调收敛）；LLM 失败保留当前稿、停止
+        # 该拍重试（拍级失败不判死整章）；耗尽仍超 → 接受最短稿 + notes 如实上报。
+        line = beat_over_line(budget)
+        if len(beat_text) > line:
+            first_len = len(beat_text)
+            attempts = 0
+            while len(beat_text) > line and attempts < BEAT_REWRITE_MAX:
+                attempts += 1
+                emit("draft_progress", {"seq": seq, "beat": i,
+                                        "chars": len(beat_text), "phase": "rewrite"})
+                new_beat = ""
+                if revise_mod is not None:
+                    new_beat = await revise_mod.rewrite_overlong_beat(
+                        provider=provider, llm=llm, prompts=prompts, emit=emit,
+                        doc=doc, materials=ctx.materials, beat_text=beat_text,
+                        prev_text=text[-600:], next_text="", budget=budget,
+                        meter=meter)
+                if not new_beat.strip():
+                    break                  # LLM 失败/无 revise 链：保留当前最短稿
+                if len(new_beat) < len(beat_text):
+                    beat_text = new_beat   # 单调收敛：只采纳更短的
+            if attempts >= BEAT_REWRITE_MAX and len(beat_text) > line:
+                notes.append(f"第{i}拍 重写{BEAT_REWRITE_MAX}次仍超线"
+                             f"（首稿{first_len}字→最短{len(beat_text)}字），按最短稿继续")
         start = len(text)
         text += beat_text
         spans.append([start, len(text)])
@@ -579,15 +612,11 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
                           "pass_review": pass_review, "flavor_score": report.score,
                           "memory_status": memory_status})
 
-    # ---------------- ⑤ 修正调用点（T7 实现 revise.py；本任务只接调用点） ----------------
-    revise_mod = None
-    try:
-        from harness.writing import revise as revise_mod
-    except ImportError:
-        # revise.py 缺失：如实上报未处理问题，不崩（直通路径不受影响）
-        if blocking:
-            notes.append("修正链未就绪（harness.writing.revise 缺失）"
-                         f"——未处理 {len(blocking)} 条如实留在快照")
+    # ---------------- ⑤ 修正调用点（revise_mod 已在 ② 前 import） ----------------
+    # revise.py 缺失：如实上报未处理问题，不崩（直通路径不受影响）
+    if revise_mod is None and blocking:
+        notes.append("修正链未就绪（harness.writing.revise 缺失）"
+                     f"——未处理 {len(blocking)} 条如实留在快照")
     if revise_mod is not None and blocking:
         # 调用签名以 Task 7 落地为准：返回 (新正文, 新区间, revise_count,
         # 复审后 blocking, 复审后 issues)。

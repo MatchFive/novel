@@ -1476,3 +1476,97 @@ def test_dead_long_branch_removed():
 
     assert "LENGTH_LONG_FACTOR" not in inspect.getsource(writing)
     assert "LENGTH_LONG_FACTOR" not in inspect.getsource(revise)
+
+
+# ---------------------------------------------------------------- P45-T3 拍级超线重写回路
+
+
+def _p45_router(state, *, first_beat_chars, rewrite_outputs):
+    """P45 测试路由：拍1 首写 first_beat_chars 字、拍2 正常 1400 字；
+    【要改的这一拍】按 rewrite_outputs 队列依次出稿（Exception 实例 → 抛出）。"""
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream"):
+            if "【要改的这一拍】" in prompt:               # task.draft_rewrite_beat
+                state.setdefault("rewrite_prompts", []).append(prompt)
+                out = rewrite_outputs[min(state["rewrite"], len(rewrite_outputs) - 1)]
+                state["rewrite"] += 1
+                if isinstance(out, Exception):
+                    raise out
+                return {"chunks": [out], "usage": U(5, 10)}
+            assert "【任务】" in prompt and "只写" in prompt
+            state["draft"] += 1
+            n = first_beat_chars if state["draft"] == 1 else 1400
+            return {"chunks": draft_chunks(n), "usage": U(5, 10)}
+        if "【资源目录（可挑选的内容）】" in prompt:
+            return SELECT_OK, U(1, 2)
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
+        if "你是小说记忆整理员" in prompt:
+            return EXTRACT_OK, U(2, 3)
+        raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
+    return router
+
+
+async def test_overlong_beat_rewritten_and_shortest_kept(store, make_llm):
+    """拍1 首写 ≈2400 字（预算 1500，线 2250）→ 重写回 600 字 → 采用 600；
+    draft_progress 含 phase="rewrite"；重写 prompt 带拍预算。"""
+    state = {"draft": 0, "rewrite": 0}
+    llm, _ = make_llm(_p45_router(state, first_beat_chars=2400,
+                                  rewrite_outputs=["短。" * 300]))
+    write_chapters(store, [chapter(1, "章一", beats("拍一", "拍二"))])
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
+    assert "成功 1 章" in result.text
+    doc = store.read_chapter(1)
+    # 拍1 = 重写稿 600 字（"短。"×300），拍2 = 1400 字正常稿
+    assert doc.body.startswith("短。" * 300)
+    assert len(doc.body) < 2100
+    phases = [p.get("phase") for k, p in collector.events if k == "draft_progress"]
+    assert "rewrite" in phases
+    assert state["rewrite"] == 1
+    assert "预算约 1500 字" in state["rewrite_prompts"][0]
+
+
+async def test_overlong_beat_rewrite_longer_discarded(store, make_llm):
+    """重写稿（2600）比首稿（2400）更长 → 弃用，保留首稿（单调收敛）。"""
+    state = {"draft": 0, "rewrite": 0}
+    llm, _ = make_llm(_p45_router(state, first_beat_chars=2400,
+                                  rewrite_outputs=[draft_chunks(2600) and "".join(draft_chunks(2600))]))
+    write_chapters(store, [chapter(1, "章一", beats("拍一", "拍二"))])
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
+    assert "成功 1 章" in result.text
+    doc = store.read_chapter(1)
+    assert doc.body.startswith("第1段他沿着山道继续往前走")   # 首稿保留
+    assert state["rewrite"] == 3                              # 三次重写都更长 → 全弃
+    assert "重写3次仍超线" in result.text
+
+
+async def test_overlong_beat_rewrite_exhausted_accepts_shortest(store, make_llm):
+    """首写 2400，三次重写 2300/2500/2280（全超线）→ 采用最短的 2280 + notes 行。"""
+    rw = ["".join(draft_chunks(n)) for n in (2300, 2500, 2280)]
+    state = {"draft": 0, "rewrite": 0}
+    llm, _ = make_llm(_p45_router(state, first_beat_chars=2400, rewrite_outputs=rw))
+    write_chapters(store, [chapter(1, "章一", beats("拍一", "拍二"))])
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
+    assert "成功 1 章" in result.text
+    doc = store.read_chapter(1)
+    assert doc.body.startswith(rw[2][:30])                    # 最短稿 2280 被采用
+    assert "重写3次仍超线" in result.text
+    assert "按最短稿继续" in result.text
+
+
+async def test_overlong_beat_rewrite_llm_failure_keeps_original(store, make_llm):
+    """重写调用失败 → 保留首稿、不再重试该拍、章照常完成。"""
+    state = {"draft": 0, "rewrite": 0}
+    llm, _ = make_llm(_p45_router(state, first_beat_chars=2400,
+                                  rewrite_outputs=[httpx.ReadTimeout("boom")]))
+    write_chapters(store, [chapter(1, "章一", beats("拍一", "拍二"))])
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
+    assert "成功 1 章" in result.text
+    assert state["rewrite"] == 1                              # 失败即停，不再重试
+    doc = store.read_chapter(1)
+    assert doc.body.startswith("第1段他沿着山道继续往前走")   # 首稿保留
