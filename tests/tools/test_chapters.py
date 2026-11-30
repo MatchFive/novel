@@ -217,7 +217,7 @@ async def test_golden_4_units_800_target_4000_one_chapter(store, make_llm):
     assert m["end_at"] == "山脚｜清晨"
     assert m["units"] == [slim_unit(u) for u in UNITS_4]
     assert m["beats"] == [{"pov": "甲", "location": "山道", "event": f"第1章第{k}拍",
-                           "weight": 2} for k in range(1, 5)]
+                           "weight": 2, "expected_words": 1000} for k in range(1, 5)]
     assert ch.body == ""
 
     # units 回写情节卡：slim units 的 compact JSON 单线 KV，且情节其它字段不被冲掉
@@ -236,8 +236,8 @@ UNITS_8 = [unit(i, 1500, f"覆盖{i}", f"事件{i}", time=f"第{i}日", loc="山
            for i in range(1, 9)]
 
 
-async def test_golden_8_units_1500_target_3000_four_chapters_semaphore(store, make_llm):
-    """golden：8 段×1500 字、目标 3000 → 4 章；逐章 beats 并发上限 Semaphore(3)。"""
+async def test_golden_8_units_1500_target_3000_four_chapters(store, make_llm):
+    """golden：8 段×1500 字、目标 3000 → 4 章；P44 起逐章 beats **串行**（并发上限 1）。"""
     def units_fn(prompt):
         assert "【剧情描述太少·补足】" not in prompt    # 8 段 ≥ min_units(3000)=4，不补足
         return units_payload(UNITS_8)
@@ -249,7 +249,7 @@ async def test_golden_8_units_1500_target_3000_four_chapters_semaphore(store, ma
     llm = SpyLLM(inner)
     collector = Collector()
     result = await run_tool(store, llm, collector, {"plot_id": "1-2", "target_words": 3000})
-    assert llm.max_active == 3                       # 4 章并发恰好钉在 3
+    assert llm.max_active == 1                       # P44：串行扩拍（溢出承接是顺序依赖）
     assert "归组 4 章" in result.text
     chapters = store.list_chapters()
     assert [c.seq for c in chapters] == [1, 2, 3, 4]
@@ -594,3 +594,106 @@ async def test_plan_chapters_never_reuses_broken_chapter_seq(store, make_llm):
     assert broken.read_text(encoding="utf-8") == broken_text   # 坏章原文不动
     doc = store.read_chapter(2)            # 新章拿 seq=2（坏章占着 1）
     assert doc.meta["plot_id"] == "1-2"
+
+
+def beats_payload_ew(n, chapter_no, words, usage=(10, 20)):
+    """带 expected_words 的 beats 输出（P44）。"""
+    return json.dumps({
+        "scene": f"第{chapter_no}章场景",
+        "characters": [{"name": "甲", "role": "主角"}],
+        "plot": [{"pov": "甲", "location": "山道", "event": f"第{chapter_no}章第{k + 1}拍",
+                  "expected_words": words} for k in range(n)],
+        "dialogue_hooks": [], "humor_points": [], "ending_hook": "钩子悬着",
+    }, ensure_ascii=False), U(*usage)
+
+
+async def test_expand_beats_is_sequential(store, make_llm):
+    """P44：逐章扩拍串行——SpyLLM 最大并发必须 == 1（旧 Semaphore(3) 下为 3）。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_8)
+
+    def headers_fn(prompt):
+        return headers_payload([(i, f"题{i}", f"目标{i}") for i in range(1, 5)])
+
+    inner, _calls = make_llm(make_router(units_fn, headers_fn))
+    llm = SpyLLM(inner)
+    result = await run_tool(store, llm, Collector(),
+                            {"plot_id": "1-2", "target_words": 3000})
+    assert "归组 4 章" in result.text
+    assert llm.max_active == 1
+
+
+async def test_overflow_beats_move_to_next_chapter_head(store, make_llm):
+    """P44：第1章 6 拍×800（Σ4800 > 线 3600）→ 留 5 拍（min_beats 下限停）、
+    尾拍下移第2章作固定头拍（prompt 可见 + 落盘 beats 头部）。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    def beats_fn(prompt):
+        m = re.search(r"【本章】第(\d+)章", prompt)
+        no = int(m.group(1))
+        if no == 1:
+            return beats_payload_ew(6, 1, 800)
+        return beats_payload(5, 2)          # 无预估 → 按剩余额度补齐 (3000-800)/5=440
+
+    llm, calls = make_llm(make_router(units_fn, headers_fn, beats_fn))
+    result = await run_tool(store, llm, Collector(), {"plot_id": "1-2", "target_words": 3000})
+
+    ch1, ch2 = store.read_chapter(1), store.read_chapter(2)
+    assert [b["event"] for b in ch1.meta["beats"]] == [f"第1章第{k}拍" for k in range(1, 6)]
+    assert ch2.meta["beats"][0]["event"] == "第1章第6拍"
+    assert ch2.meta["beats"][0]["expected_words"] == 800
+    assert [b["expected_words"] for b in ch2.meta["beats"][1:]] == [440] * 5
+    # 第2章的扩拍 prompt 收到固定头拍块
+    beats_prompts = [c["messages"][0]["content"] for c in calls
+                     if "【本章所属情节】" in c["messages"][0]["content"]]
+    ch2_prompt = next(p for p in beats_prompts if "【本章】第2章" in p)
+    assert "固定头拍" in ch2_prompt and "第1章第6拍" in ch2_prompt
+    assert "下移" in result.text
+
+
+async def test_overflow_prepends_into_already_planned_chapter(store, make_llm):
+    """P44：补拆场景——第2章已有节拍、本轮只补第1章；第1章溢出拍直接前插进
+    第2章已落盘 beats（不重扩、不丢拍），观测注记「未重新平衡」。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    llm1, _ = make_llm(make_router(units_fn, headers_fn))
+    await run_tool(store, llm1, Collector(), {"plot_id": "1-2", "target_words": 3000})
+    original_ch2_beats = store.read_chapter(2).meta["beats"]
+    # 模拟上轮第1章扩拍失败：清空其 beats
+    doc = store.read_chapter(1)
+    doc.meta.pop("beats", None)
+    store.write_chapter(doc)
+
+    def beats_fn(prompt):
+        return beats_payload_ew(6, 1, 800)
+
+    llm2, calls2 = make_llm(make_router(units_fn, headers_fn, beats_fn))
+    result = await run_tool(store, llm2, Collector(), {"plot_id": "1-2", "target_words": 3000})
+
+    ch2 = store.read_chapter(2)
+    assert ch2.meta["beats"][0]["event"] == "第1章第6拍"
+    assert ch2.meta["beats"][1:] == original_ch2_beats     # 原拍一个不丢、顺序不变
+    assert "未重新平衡" in result.text
+    # 第2章未被重扩（beats 只 1 次调用：第1章）
+    beats_prompts = [c for c in calls2 if "【本章所属情节】" in c["messages"][0]["content"]]
+    assert len(beats_prompts) == 1
+
+
+async def test_beats_prompt_carries_expected_words_contract(store, make_llm):
+    """P44：beats 模板契约——prompt 含 expected_words、不再含 weight 要求。"""
+    llm, calls = make_llm(make_router(lambda p: units_payload(UNITS_4),
+                                      lambda p: headers_payload([(1, "题", "目标")]),
+                                      lambda p: beats_payload(4, 1)))
+    await run_tool(store, llm, Collector(), {"plot_id": "1-2", "target_words": 4000})
+    beats_prompt = next(c["messages"][0]["content"] for c in calls
+                        if "【本章所属情节】" in c["messages"][0]["content"])
+    assert "expected_words" in beats_prompt
+    assert "weight" not in beats_prompt

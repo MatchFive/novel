@@ -27,7 +27,6 @@ await plan_chapters(...)——emit 事件只在这条路径可达（registry 同
 """
 from __future__ import annotations
 
-import asyncio
 import itertools
 import json
 import logging
@@ -46,7 +45,9 @@ from harness.planning.context import (
 from harness.planning.pure import (
     DEFAULT_TARGET_WORDS,
     DEFAULT_TOTAL_CHAPTERS,
+    backfill_beat_words,
     beats_thin_note,
+    budget_line,
     clean_beats,
     clean_units,
     content_repeat,
@@ -56,6 +57,7 @@ from harness.planning.pure import (
     min_beats,
     min_units,
     slim_unit,
+    split_overflow,
     strip_chapter_prefix,
     units_thin_note,
     units_to_chapters,
@@ -78,7 +80,6 @@ __all__ = ["plan_chapters", "register_chapter_tools"]
 
 log = logging.getLogger("tools.chapters")
 
-_BEATS_CONCURRENCY = 3  # 逐章 beats 并发上限（seed autopilot_plan_concurrency 同款口径）
 
 # 「收缩重试」附注（web_dream outline_service.py:37-42 逐字）：首轮无效时压小产出规模重跑
 _UNITS_SHRINK_NOTE = ("\n【收缩重试】上次输出被截断/非法了。本次**最多出 4 段**剧情描述，"
@@ -239,50 +240,84 @@ async def _expand_beats(store: ProjectStore, llm: OpenAICompatClient, provider,
                         prompts: PromptLoader, *, plot: dict, docs: list[ChapterDoc],
                         units_of: dict[int, list[dict]], target_words: int,
                         siblings: list[ChapterDoc] | None = None,
-                        ) -> tuple[list[int], list[tuple[int, str]], CompletionUsage | None]:
-    """逐章并发（Semaphore(3)）扩写节拍；返回 (成功 seq 列表, 失败 (seq, reason), usage)。
+                        ) -> tuple[list[int], list[tuple[int, str]],
+                                   CompletionUsage | None, list[dict], list[str]]:
+    """逐章**串行**扩写节拍（P44：溢出下移是顺序依赖，Semaphore(3) 并发已废）。
 
-    单章流程逐 seed _expand_chapter_beats：with_shrink 两轮（首轮无效附 ≤4 拍收缩附注）→
-    偏少附 beats_thin_note 补足二轮（**仅当变多才采用**）→ clean_beats 写回 meta。
-    失败的章保留骨架（beats 空 list），由幂等门下次续拆。
-    ``siblings`` 供 beats_vars 定位相邻章 anchors：缺省=docs 本身；续跑补拍分支须传
-    本情节**全部**章节（docs 只有缺 beats 的子集，否则中章会被当成首/末章）。
+    返回 (成功 seq 列表, 失败 (seq, reason), usage, **leftover_carry**, **notes**)：
+    - 每章流程：with_shrink 两轮 → 偏少补足二轮（仅变多采纳）→ clean_beats →
+      **backfill 缺预估**（按 target−Σ头拍 剩余额度）→ **carry 头拍前插** →
+      **split_overflow**（Σ 预估 > 预算线 → 尾部整拍下移）→ 留拍写 meta；
+    - 移出拍（carry）交给**紧随其后的章**：本轮扩（在 docs）→ 作固定头拍进其 prompt；
+      本轮不扩（已有 beats）→ 直接前插其已落盘 beats + 注记「未重新平衡」；
+      情节末章之后无处可去 → 作 leftover_carry 返回（调用方新增章接收，T4）；
+    - 扩拍失败的章保留骨架（beats 不写），**不吞 carry**（顺延给再下一章）；
+    - ``siblings`` 供 beats_vars 定位相邻章 + 承接落点判定：缺省=docs 本身；续跑补拍
+      分支须传本情节**全部**章节（docs 只有缺 beats 的子集）。
     """
-    sem = asyncio.Semaphore(_BEATS_CONCURRENCY)
     need = min_beats(target_words)
-    sibs = docs if siblings is None else siblings
+    line = budget_line(target_words)
+    sibs = sorted(docs if siblings is None else siblings, key=lambda c: c.seq)
+    ordered = sorted(docs, key=lambda c: c.seq)
+    ok: list[int] = []
+    failed: list[tuple[int, str]] = []
+    notes: list[str] = []
+    usage: CompletionUsage | None = None
+    carry: list[dict] = []
 
-    async def _one(doc: ChapterDoc) -> tuple[int, CompletionUsage | None, str]:
+    def _sum(bs: list[dict]) -> int:
+        return sum(int(b.get("expected_words") or 0) for b in bs)
+
+    for i, doc in enumerate(ordered):
         variables = beats_vars(store, plot=plot, chapter=doc,
-                               siblings=sibs, units=units_of.get(doc.seq) or [])
+                               siblings=sibs, units=units_of.get(doc.seq) or [],
+                               carry=carry)
         prompt = prompts.render_with_blocks("task.chapter_beats", variables,
                                             [variables["units_block"]])
         state: dict = {"usage": None, "reason": ""}
 
-        async def _run(note_suffix: str) -> object | None:
-            return await _gen_beats(llm, provider, prompts, prompt, note_suffix, state)
+        async def _run(note_suffix: str, _prompt: str = prompt,
+                       _state: dict = state) -> object | None:
+            return await _gen_beats(llm, provider, prompts, _prompt, note_suffix, _state)
 
-        async with sem:
-            data = await with_shrink(_run, note=_BEATS_SHRINK_NOTE, valid=_valid_beats)
-            beats = clean_beats((data or {}).get("plot") or (data or {}).get("beats"))
-            if beats and len(beats) < need:      # 太少 → 补足二轮（真变多才采用）
-                data2 = await _gen_beats(llm, provider, prompts, prompt,
-                                         beats_thin_note(len(beats), need), state)
-                beats2 = clean_beats((data2 or {}).get("plot") or (data2 or {}).get("beats"))
-                if len(beats2) > len(beats):
-                    data, beats = data2, beats2
+        data = await with_shrink(_run, note=_BEATS_SHRINK_NOTE, valid=_valid_beats)
+        beats = clean_beats((data or {}).get("plot") or (data or {}).get("beats"))
+        if beats and len(beats) < need:      # 太少 → 补足二轮（真变多才采用）
+            data2 = await _gen_beats(llm, provider, prompts, prompt,
+                                     beats_thin_note(len(beats), need), state)
+            beats2 = clean_beats((data2 or {}).get("plot") or (data2 or {}).get("beats"))
+            if len(beats2) > len(beats):
+                data, beats = data2, beats2
+        usage = usage_add(usage, state["usage"])
         if not beats:
-            return doc.seq, state["usage"], state["reason"] or "bad_json"
-        doc.meta["beats"] = beats
-        return doc.seq, state["usage"], ""
-
-    results = await asyncio.gather(*(_one(d) for d in docs))
-    usage: CompletionUsage | None = None
-    ok, failed = [], []
-    for seq, use, reason in results:
-        usage = usage_add(usage, use)
-        (ok if not reason else failed).append(seq if not reason else (seq, reason))
-    return ok, failed, usage
+            failed.append((doc.seq, state["reason"] or "bad_json"))
+            continue                          # 骨架保留（原语义）；carry 顺延不吞
+        own = backfill_beat_words(beats, max(0, target_words - _sum(carry)))
+        combined = [*carry, *own]
+        kept, moved = split_overflow(combined, target_words, need)
+        doc.meta["beats"] = kept
+        total = _sum(kept)
+        note = f"第{doc.seq}章 {len(kept)} 拍 / 预估 {total} 字（预算线 {line}）"
+        if total > line:
+            note += "；移到最少拍数仍超线，接受"
+        notes.append(note)
+        carry = moved
+        ok.append(doc.seq)
+        if carry:
+            notes.append(f"第{doc.seq}章尾部 {len(carry)} 拍下移"
+                         f"（Σ 预估 {total + _sum(carry)} > 线 {line}）")
+            # 紧随其后的章本轮不扩（已有 beats）→ 直接前插其已落盘 beats
+            nxt_sib = next((c for c in sibs if c.seq > doc.seq), None)
+            nxt_doc = ordered[i + 1] if i + 1 < len(ordered) else None
+            if nxt_sib is not None and (nxt_doc is None or nxt_sib.seq < nxt_doc.seq):
+                existing = nxt_sib.meta.get("beats")
+                existing = existing if isinstance(existing, list) else []
+                nxt_sib.meta["beats"] = [*carry, *existing]
+                store.write_chapter(nxt_sib)
+                notes.append(f"第{nxt_sib.seq}章已有节拍，移入 {len(carry)} 拍"
+                             f"未重新平衡（Σ 预估 {_sum(nxt_sib.meta['beats'])}）")
+                carry = []
+    return ok, failed, usage, carry, notes
 
 
 def _apply_fixes(docs: list[ChapterDoc], fixes: object) -> tuple[int, int]:
@@ -467,12 +502,14 @@ async def plan_chapters(store: ProjectStore, llm: OpenAICompatClient, prompts: P
             next_seq += 1
         lines.append(f"剧情描述 {len(units)} 段 → 归组 {len(docs)} 章（目标 {target_words} 字/章）")
 
-    # ---------------- 5.3 beats：逐章并发（Semaphore(3)）→ 写盘 ChapterDoc ----------------
-    ok, failed, busage = await _expand_beats(store, llm, provider, prompts, plot=plot,
-                                             docs=docs, units_of=units_by_seq,
-                                             target_words=target_words,
-                                             siblings=mine if missing_beats else docs)
+    # ---------------- 5.3 beats：逐章串行 + 溢出承接（P44）→ 写盘 ChapterDoc ----------------
+    ok, failed, busage, _leftover_carry, beat_notes = await _expand_beats(
+        store, llm, provider, prompts, plot=plot,
+        docs=docs, units_of=units_by_seq,
+        target_words=target_words,
+        siblings=mine if missing_beats else docs)
     total_usage = usage_add(total_usage, busage)
+    lines.extend(beat_notes)
     for d in docs:
         store.write_chapter(d)   # 失败的章也落骨架（beats 空），幂等门下次续拆
         if _has_beats(d.meta):

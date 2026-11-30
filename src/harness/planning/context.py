@@ -412,19 +412,31 @@ def headers_vars(*, arc: dict, plot: dict, groups: list[list[dict]],
 # ================================================================ 段五：单章细纲
 
 def beats_vars(store: ProjectStore, *, plot: dict, chapter: ChapterDoc,
-               siblings: list[ChapterDoc], units: list[dict]) -> dict:
+               siblings: list[ChapterDoc], units: list[dict],
+               carry: list[dict] | None = None) -> dict:
     """task.chapter_beats 的变量组装（outline_service.py:1078-1147 的渲染形态）。
 
     - ``anchors_block``：同情节组内相邻章（siblings 按 seq 排序定位）——首/末章给固定文案；
     - ``all_chapters``：全书 skeleton（chapter_line 全书，坏章收集跳过）；
     - ``units_block``：**附加块**（非模板变量），渲染后经 ``render_with_blocks`` 追加；
     - ``story_block``：README 项目级创作设定（题材/基调/结局，全空则空串整节省略）。
+    - ``carry_block``（P44）：上一章溢出下移的**固定头拍**块 + 本章剩余预算；无移入 → 空串。
     """
     story = _story_settings(store)
     ordered = sorted(siblings, key=lambda c: c.seq)
     idx = next((i for i, c in enumerate(ordered) if c.seq == chapter.seq), -1)
     prev = ordered[idx - 1] if idx > 0 else None
     nxt = ordered[idx + 1] if 0 <= idx < len(ordered) - 1 else None
+    target = _meta_int(chapter.meta, "target_words", DEFAULT_TARGET_WORDS)
+    carry = carry or []
+    if carry:
+        remaining = target - sum(int(b.get("expected_words") or 0) for b in carry)
+        carry_block = (
+            "【已从上一章移入的固定头拍（必须原样保留在本章 plot 开头，不得改写/删除/再下移）】\n"
+            + "\n".join(f"- {b.get('event')}（预估 {b.get('expected_words')} 字）" for b in carry)
+            + f"\n本章剩余预算约 {remaining} 字：新拍只补这么多；预算为负时只补必要过渡拍。")
+    else:
+        carry_block = ""
     return {
         "story_block": story_block(story.get("genre", ""), story.get("tone", ""),
                                    story.get("ending", "")),
@@ -442,7 +454,8 @@ def beats_vars(store: ProjectStore, *, plot: dict, chapter: ChapterDoc,
         "all_chapters": "\n".join(chapter_line(c.meta) for c in _safe_chapters(store)),
         "cast": _cast_text(store),
         "world_entries": _world_text(store),
-        "target_words": str(_meta_int(chapter.meta, "target_words", DEFAULT_TARGET_WORDS)),
+        "target_words": str(target),
+        "carry_block": carry_block,
         "units_block": units_block(units),
     }
 

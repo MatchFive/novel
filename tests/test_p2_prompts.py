@@ -38,7 +38,7 @@ VAR_CONTRACT = {
         "plot_title", "plot_summary", "plot_conflict", "plot_resolution",
         "plot_beats", "chapter_seq", "chapter_title", "chapter_objective",
         "anchors_block", "all_chapters", "cast", "world_entries",
-        "target_words", "story_block",
+        "target_words", "story_block", "carry_block",
     },
     "task.chapter_selfcheck": {"plot_title", "chapters", "target_words"},
 }
