@@ -285,3 +285,31 @@ class TestStoryBlock:
     def test_partial(self):
         out = pure.story_block("", "暗黑", "")
         assert "题材" not in out and "基调：暗黑" in out and "结局走向" not in out
+
+
+class TestBeatExpectedWords:
+    def test_clean_beats_coerces_expected_words_and_drops_bad(self):
+        raw = [{"event": "甲出山", "expected_words": "600"},
+               {"event": "乙拦截", "expected_words": "很多"},
+               {"event": "丙解围", "expected_words": -5},
+               {"event": "丁收尾"}]
+        beats = pure.clean_beats(raw)
+        assert beats[0]["expected_words"] == 600
+        assert "expected_words" not in beats[1]
+        assert "expected_words" not in beats[2]
+        assert "expected_words" not in beats[3]
+
+    def test_backfill_beat_words_tops_up_remainder(self):
+        beats = [{"event": "a", "expected_words": 2000}, {"event": "b"}, {"event": "c"}]
+        out = pure.backfill_beat_words(beats, 3500)
+        assert [b["expected_words"] for b in out] == [2000, 750, 750]
+
+    def test_backfill_beat_words_floor_and_zero_remainder(self):
+        beats = [{"event": "a", "expected_words": 4000}, {"event": "b"}, {"event": "c"}]
+        out = pure.backfill_beat_words(beats, 3500)
+        assert [b["expected_words"] for b in out] == [4000, 300, 300]
+
+    def test_backfill_beat_words_all_missing_no_zero_division(self):
+        beats = [{"event": "a"}, {"event": "b"}]
+        out = pure.backfill_beat_words(beats, 3500)
+        assert [b["expected_words"] for b in out] == [1750, 1750]

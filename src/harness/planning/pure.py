@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from harness.text import as_text, strip_chapter_prefix, strip_chapter_range
+from harness.writing.pure import BEAT_MIN_WORDS
 
 __all__ = [
     "BEATS_MIN_CAP",
@@ -25,6 +26,7 @@ __all__ = [
     "UNITS_MIN_FLOOR",
     "UNIT_WORDS",
     "anchor_chars",
+    "backfill_beat_words",
     "beats_thin_note",
     "character_digest",
     "clean_beats",
@@ -138,11 +140,40 @@ def clean_beats(raw: object) -> list[dict]:
     """拆章节拍的唯一清洗入口：模型对节拍常返回 `["拍一", …]` 或 `[{"event": ""}]`——
     这些进了库会被下游过滤成空，造成「看似有细纲、实则无节拍」。
     非 dict / 空 event 一律判为无效（→ 收缩重试）。
+
+    P44：``expected_words`` 数字化——可解析为正 int 保留 int（模型常给 "600" 字符串），
+    否则**删除该键**（不当 0、不判拍无效；缺预估由 ``backfill_beat_words`` 补齐）。
     """
     if not isinstance(raw, list):
         return []
-    return [b for b in raw
-            if isinstance(b, dict) and str(b.get("event") or "").strip()]
+    beats = [b for b in raw
+             if isinstance(b, dict) and str(b.get("event") or "").strip()]
+    for b in beats:
+        try:
+            words = int(float(b.get("expected_words")))
+        except (TypeError, ValueError):
+            words = 0
+        if words > 0:
+            b["expected_words"] = words
+        else:
+            b.pop("expected_words", None)
+    return beats
+
+
+def backfill_beat_words(beats: list[dict], target: int) -> list[dict]:
+    """缺 ``expected_words`` 的拍按**剩余额度**补齐（P44）：``(target − Σ已知) / 缺预估拍数``。
+
+    剩余额度 ≤0 → 每缺拍给 ``BEAT_MIN_WORDS``（不双重计数、不出非正数）。
+    返回新 list（拍 dict 就地补键后复用）；已有预估的拍不动。全缺 → target/n（无除零）。
+    """
+    missing = [b for b in beats if "expected_words" not in b]
+    if not missing:
+        return beats
+    known = sum(int(b.get("expected_words") or 0) for b in beats if "expected_words" in b)
+    per = max(BEAT_MIN_WORDS, (int(target) - known) // len(missing))
+    for b in missing:
+        b["expected_words"] = per
+    return beats
 
 
 def _unit_words(u: dict) -> int:
