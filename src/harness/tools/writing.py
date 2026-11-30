@@ -980,7 +980,7 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
     plot_title = str(plot.get("title") or f"情节{plot_seq}")
     total_usage: CompletionUsage | None = None
     lines: list[str] = [*scope_lines, *gate_lines]   # 范围/闸拦 skip 行在前，逐章成功行随后
-    done = failed = skipped = 0
+    done = failed = skipped = gate_skipped = 0
     # 记忆提取挂点用料：MemoryStore（章记忆/现状投影唯一写盘方）+ 全书角色名册
     # （名册组装单一权威源 = harness.memory.extract.cast_roster；一次构建、全章复用）
     mem = MemoryStore(store.root)
@@ -1012,7 +1012,7 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
         if not ok:
             if reason == "gate_skip":
                 # P45 超顶门「跳过本章」：非失败语义——章回 planned、run 继续下一章
-                skipped += 1
+                gate_skipped += 1   # 独立计数：不得混进「无细纲」跳过（终审 Important）
                 lines.append(f"第{doc.seq}章：超顶未决，已跳过（回 planned，草稿留盘）")
                 continue
             if reason == "gate_abort":
@@ -1039,10 +1039,13 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
     head = (f"write_plot：情节「{plot_title}」({ref}) 写作完成——成功 {done} 章"
             + (f" / 失败 {failed} 章" if failed else "")
             + (f" / 拦下 {blocked_n} 章（角色待卡）" if blocked_n else "")
-            + (f" / 跳过 {skipped} 章（无细纲）" if skipped else ""))
+            + (f" / 跳过 {skipped} 章（无细纲）" if skipped else "")
+            + (f" / 跳过 {gate_skipped} 章（超顶未决）" if gate_skipped else ""))
     if done == 0:
+        parts = ([f"跳过 {skipped} 章无细纲"] if skipped else []) + \
+                ([f"跳过 {gate_skipped} 章超顶未决"] if gate_skipped else [])
         head = (f"write_plot 失败（无产出）：情节「{plot_title}」({ref}) "
-                f"未成功写出任何章节（跳过 {skipped} 章无细纲）")
+                f"未成功写出任何章节" + (f"（{'；'.join(parts)}）" if parts else ""))
     return ToolResult(text="\n".join(([note] if note else []) + [head] + lines),
                       usage=total_usage)
 

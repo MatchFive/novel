@@ -1683,3 +1683,16 @@ async def test_no_spans_skips_compress_goes_to_gate(store, make_llm, monkeypatch
     assert "无拍区间" in result.text
     assert "未经确认" in result.text                        # ui=None 自动接受
     assert doc.meta["status"] == "done"
+
+
+async def test_gate_skip_head_not_mislabeled_as_no_outline(store, make_llm, monkeypatch):
+    """终审 Important：门跳过 ≠ 无细纲跳过——汇总头不得把超顶门跳过标成「无细纲」。"""
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
+    state = _over_cap_state()
+    llm, _ = make_llm(_over_cap_router(state, rewrites=[_txt(2600)]))
+    _gate_ui(monkeypatch, [[1]])
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"}, ui=object())
+    head = result.text.splitlines()[0]
+    assert "无细纲" not in head
+    assert "超顶未决" in head
