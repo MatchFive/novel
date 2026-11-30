@@ -432,7 +432,8 @@ def beats_vars(store: ProjectStore, *, plot: dict, chapter: ChapterDoc,
     if carry:
         remaining = target - sum(int(b.get("expected_words") or 0) for b in carry)
         carry_block = (
-            "【已从上一章移入的固定头拍（必须原样保留在本章 plot 开头，不得改写/删除/再下移）】\n"
+            "【已从上一章移入的固定头拍】以下节拍由代码固定在本章开头"
+            "——**不要**在你的 plot 里重复它们，plot 只写它们之后的新拍：\n"
             + "\n".join(f"- {b.get('event')}（预估 {b.get('expected_words')} 字）" for b in carry)
             + f"\n本章剩余预算约 {remaining} 字：新拍只补这么多；预算为负时只补必要过渡拍。")
     else:

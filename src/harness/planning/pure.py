@@ -132,7 +132,7 @@ def clean_units(raw: object) -> list[dict]:
         u = dict(u)
         try:
             words = int(float(u.get("expected_words")))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # F8：json 的 1e999→inf
             words = 0
         u["expected_words"] = words if words > 0 else UNIT_WORDS
         out.append(u)
@@ -146,15 +146,18 @@ def clean_beats(raw: object) -> list[dict]:
 
     P44：``expected_words`` 数字化——可解析为正 int 保留 int（模型常给 "600" 字符串），
     否则**删除该键**（不当 0、不判拍无效；缺预估由 ``backfill_beat_words`` 补齐）。
+    终审 F3：``weight`` 一律剥除——新旧键并存时写作侧 ``beat_word_budgets`` 是
+    weight 优先，预估会被静默架空（「预估即预算」失效）；剥除后 ew 兜底路径生效。
     """
     if not isinstance(raw, list):
         return []
     beats = [b for b in raw
              if isinstance(b, dict) and str(b.get("event") or "").strip()]
     for b in beats:
+        b.pop("weight", None)
         try:
             words = int(float(b.get("expected_words")))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # F8：json 的 1e999→inf
             words = 0
         if words > 0:
             b["expected_words"] = words
@@ -167,7 +170,7 @@ def backfill_beat_words(beats: list[dict], target: int) -> list[dict]:
     """缺 ``expected_words`` 的拍按**剩余额度**补齐（P44）：``(target − Σ已知) / 缺预估拍数``。
 
     剩余额度 ≤0 → 每缺拍给 ``BEAT_MIN_WORDS``（不双重计数、不出非正数）。
-    返回新 list（拍 dict 就地补键后复用）；已有预估的拍不动。全缺 → target/n（无除零）。
+    拍 dict 就地补键、返回同一 list；已有预估的拍不动。全缺 → target/n（无除零）。
     """
     missing = [b for b in beats if "expected_words" not in b]
     if not missing:

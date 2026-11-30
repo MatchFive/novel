@@ -292,9 +292,15 @@ async def _expand_beats(store: ProjectStore, llm: OpenAICompatClient, provider,
         if not beats:
             failed.append((doc.seq, state["reason"] or "bad_json"))
             continue                          # 骨架保留（原语义）；carry 顺延不吞
+        # 终审 F1：模型可能照 prompt 把固定头拍复述进自己的 plot——按 event 去重，
+        # 头拍由代码独家持有（拍只移不丢不重）。
+        carry_events = {str(b.get("event") or "").strip() for b in carry}
+        beats = [b for b in beats
+                 if str(b.get("event") or "").strip() not in carry_events]
         own = backfill_beat_words(beats, max(0, target_words - _sum(carry)))
         combined = [*carry, *own]
-        kept, moved = split_overflow(combined, target_words, need)
+        # 终审 F7：min_keep 提到 ≥ len(carry)——固定头拍绝不再下移（只移本章新拍）。
+        kept, moved = split_overflow(combined, target_words, max(need, len(carry)))
         doc.meta["beats"] = kept
         total = _sum(kept)
         note = f"第{doc.seq}章 {len(kept)} 拍 / 预估 {total} 字（预算线 {line}）"
@@ -312,6 +318,14 @@ async def _expand_beats(store: ProjectStore, llm: OpenAICompatClient, provider,
             if nxt_sib is not None and (nxt_doc is None or nxt_sib.seq < nxt_doc.seq):
                 existing = nxt_sib.meta.get("beats")
                 existing = existing if isinstance(existing, list) else []
+                # 终审 F2：旧格式章（weight 无预估）直接混插会让写作侧
+                # beat_word_budgets 走 weight 优先、预估被架空——前插时顺带规范化：
+                # 剥 weight + 按本章剩余额度补预估（拍内容一字不动）。
+                for b in existing:
+                    if isinstance(b, dict):
+                        b.pop("weight", None)
+                existing = backfill_beat_words(
+                    existing, max(0, target_words - _sum(carry)))
                 nxt_sib.meta["beats"] = [*carry, *existing]
                 store.write_chapter(nxt_sib)
                 notes.append(f"第{nxt_sib.seq}章已有节拍，移入 {len(carry)} 拍"

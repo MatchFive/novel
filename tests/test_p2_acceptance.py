@@ -252,7 +252,7 @@ def test_scenario_a_full_planning_chain(tmp_path):
     assert first["title"] == "山道初行" and first["objective"] == "入宗闯关"
     assert first["covers"] == "覆盖1；覆盖2"                    # group_anchors 逐字
     assert first["beats"] == [{"pov": "甲", "location": "山道", "event": f"第1章第{k}拍",
-                               "weight": 2, "expected_words": 500} for k in range(1, 7)]
+                               "expected_words": 500} for k in range(1, 7)]   # F3: weight 已剥
     assert first["target_words"] == 3000                       # README 每章字数落 meta
     assert chapters[1].meta["covers"] == "覆盖3；覆盖4"
     assert [b["event"] for b in chapters[2].meta["beats"]][:2] == ["第3章第1拍", "第3章第2拍"]

@@ -217,7 +217,7 @@ async def test_golden_4_units_800_target_4000_one_chapter(store, make_llm):
     assert m["end_at"] == "山脚｜清晨"
     assert m["units"] == [slim_unit(u) for u in UNITS_4]
     assert m["beats"] == [{"pov": "甲", "location": "山道", "event": f"第1章第{k}拍",
-                           "weight": 2, "expected_words": 1000} for k in range(1, 5)]
+                           "expected_words": 1000} for k in range(1, 5)]   # F3: weight 已剥
     assert ch.body == ""
 
     # units 回写情节卡：slim units 的 compact JSON 单线 KV，且情节其它字段不被冲掉
@@ -408,7 +408,8 @@ async def test_selfcheck_fixes_unknown_seq_dropped_beats_kept_count(store, make_
     assert ch1.meta["time_span"] == "三日后"
     assert ch1.meta["start_at"] == "新城｜清晨" and ch1.meta["end_at"] == "新城｜黄昏"
     assert [b["event"] for b in ch1.meta["beats"]] == [f"r{k}" for k in range(1, 6)]
-    assert all(b["weight"] == 2 for b in ch1.meta["beats"])   # 逐拍替换 event、原权重保留
+    assert all(b["expected_words"] == 600 for b in ch1.meta["beats"])   # 逐拍替换 event、预估保留
+    assert all("weight" not in b for b in ch1.meta["beats"])            # F3: weight 已剥
     assert [b["event"] for b in ch2.meta["beats"]] == [f"第2章第{k}拍" for k in range(1, 6)]
     assert ch2.meta["title"] == "题2"                # 未知 seq 修复未波及
 
@@ -829,3 +830,93 @@ async def test_force_done_chapter_body_byte_identical(store, make_llm):
     assert after.meta["status"] == "done"
     assert after.body == snapshot
     assert after.meta["beats"][0]["event"].startswith("重排拍")   # beats 确实重排
+
+
+async def test_carry_echo_not_duplicated(store, make_llm):
+    """终审 F1：模型照 prompt 把固定头拍复述进自己的 plot → 代码去重，拍不双写。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    def beats_fn(prompt):
+        m = re.search(r"【本章】第(\d+)章", prompt)
+        no = int(m.group(1))
+        if no == 1:
+            return beats_payload_ew(6, 1, 800)          # 溢出 1 拍（第1章第6拍）
+        # 第2章：听话的模型把头拍复述在 plot 开头 + 自己的 5 拍
+        payload, usage = beats_payload(5, 2)
+        data = json.loads(payload)
+        data["plot"].insert(0, {"pov": "甲", "location": "山道",
+                                "event": "第1章第6拍", "expected_words": 800})
+        return json.dumps(data, ensure_ascii=False), usage
+
+    llm, _ = make_llm(make_router(units_fn, headers_fn, beats_fn))
+    await run_tool(store, llm, Collector(), {"plot_id": "1-1", "target_words": 3000})
+    ch2 = store.read_chapter(2)
+    events = [b["event"] for b in ch2.meta["beats"]]
+    assert events.count("第1章第6拍") == 1              # 头拍只出现一次（去重）
+    assert events == ["第1章第6拍"] + [f"第2章第{k}拍" for k in range(1, 6)]
+    assert [b["expected_words"] for b in ch2.meta["beats"][1:]] == [440] * 5
+
+
+async def test_carry_beats_never_moved_again(store, make_llm):
+    """终审 F7：固定头拍不得再下移——carry 本身超线时只移本章新拍，头拍原样保留。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    def beats_fn(prompt):
+        m = re.search(r"【本章】第(\d+)章", prompt)
+        no = int(m.group(1))
+        if no == 1:
+            return beats_payload_ew(12, 1, 800)         # Σ9600 → 留 5、carry 7 拍(5600>线)
+        return beats_payload(5, 2)                      # 本章新拍按兜底 300/拍
+
+    llm, _ = make_llm(make_router(units_fn, headers_fn, beats_fn))
+    await run_tool(store, llm, Collector(), {"plot_id": "1-1", "target_words": 3000})
+    ch2 = store.read_chapter(2)
+    assert [b["event"] for b in ch2.meta["beats"]] == [f"第1章第{k}拍" for k in range(6, 13)]
+    # 头拍零再下移；本章新拍（兜底 300/拍）溢出 → 新增章接收的是它们而非头拍
+    chapters = store.list_chapters()
+    assert len(chapters) == 3
+    ch3_events = [b["event"] for b in chapters[2].meta["beats"]]
+    assert ch3_events == [f"第2章第{k}拍" for k in range(1, 6)]
+    assert not any(e.startswith("第1章") for e in ch3_events)   # 头拍绝不再下移
+
+
+async def test_prepend_normalizes_legacy_weight_beats(store, make_llm):
+    """终审 F2：前插进「旧格式章」（beats 带 weight 无预估）→ 既有拍规范化
+    （剥 weight + 按剩余额度补预估），写作侧 beat_word_budgets 不会 weight 优先失控。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    llm1, _ = make_llm(make_router(units_fn, headers_fn))
+    await run_tool(store, llm1, Collector(), {"plot_id": "1-1", "target_words": 3000})
+    # 手工把第2章改成 P44 前的旧格式（weight 1~3、无 expected_words）
+    doc = store.read_chapter(2)
+    doc.meta["beats"] = [{"event": f"旧拍{k}", "weight": 2} for k in range(1, 6)]
+    store.write_chapter(doc)
+    doc1 = store.read_chapter(1)
+    doc1.meta.pop("beats", None)
+    store.write_chapter(doc1)
+
+    def beats_fn(prompt):
+        return beats_payload_ew(6, 1, 800)              # 第1章溢出 1 拍
+
+    llm2, _ = make_llm(make_router(units_fn, headers_fn, beats_fn))
+    result = await run_tool(store, llm2, Collector(),
+                            {"plot_id": "1-1", "target_words": 3000})
+    ch2 = store.read_chapter(2)
+    beats = ch2.meta["beats"]
+    assert beats[0]["event"] == "第1章第6拍" and beats[0]["expected_words"] == 800
+    assert [b["event"] for b in beats[1:]] == [f"旧拍{k}" for k in range(1, 6)]
+    assert all("weight" not in b for b in beats)         # 旧 weight 已剥
+    assert [b["expected_words"] for b in beats[1:]] == [440] * 5   # (3000-800)/5
+    assert "未重新平衡（Σ 预估 3000）" in result.text     # Σ 注记诚实（含旧拍预估）
