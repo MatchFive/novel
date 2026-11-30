@@ -102,6 +102,7 @@ from harness.writing.context import (
 from harness.writing.flavor import FlavorReport, detect
 from harness.writing.pure import (
     BEAT_REWRITE_MAX,
+    LENGTH_COMPRESS_MAX,
     LENGTH_SHORT_FACTOR,
     REPORT_ONLY_TYPES,
     TAIL_BEAT,
@@ -113,8 +114,10 @@ from harness.writing.pure import (
     length_cap,
     max_chars_beat,
     max_chars_single_shot,
+    most_over_budget_beat,
     normalize_edges,
     normalize_issues,
+    splice_with_spans,
 )
 
 __all__ = ["register_writing_tools", "write_plot"]
@@ -398,11 +401,14 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
                              *, doc: ChapterDoc, plot: dict, beats: list[dict],
                              prev_tail: str, target: int, mem: MemoryStore,
                              roster: list[dict], index: Index, intent_block: str = "",
+                             ui=None,
                              ) -> tuple[bool, str, CompletionUsage | None, str, str]:
     """单章五节点（策划/逐拍/审核/落盘/修正调用点）。
 
     返回 (ok, reason, usage, 观测行, body)。失败时 reason 为确定性分类串，观测行
     由调用方按「第N章：未成功（reason）」拼；body 仅供调用方记上一章尾部衔接。
+    P45 新增 reason：``gate_skip``（超顶门选跳过，章回 planned、run 继续）/
+    ``gate_abort``（门选终止/取消，run break）。``ui=None``（无头）超顶自动接受落盘。
     """
     seq = doc.seq
     title = str(doc.meta.get("title") or "")
@@ -570,14 +576,45 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
     cap = length_cap(target)
     if words < int(target * LENGTH_SHORT_FACTOR):
         issues = list(issues) + [_length_issue(True, words, target)]
-    elif words > cap:
-        # P41：超硬顶 → blocking（length_over ∈ FULL_REWRITE_TYPES，整章压缩兜底）；
-        # 压不下来 → ⑦ 终检判未成功。cap ≤ 1.6×目标恒成立 → 「偏长未超顶」区间不存在
-        # （W7：原 report-only elif 是死分支，已删）。
-        issues = list(issues) + [_length_over_issue(words, target, cap)]
+    # P45：超硬顶**不再**生成 blocking 的 length_over（不进 ⑤ 整章压缩/回滚）——
+    # 由 ③.5 按拍压缩 + ⑥.5 审批门收口；`_length_over_issue` 保留防旧快照回放。
     # 降门槛：只有逻辑类问题算「没过」；ai_flavor/length 只上报（REPORT_ONLY_TYPES）
     blocking = [i for i in issues if i.get("type") not in REPORT_ONLY_TYPES]
     pass_review = not blocking
+
+    # ---------------- ③.5 P45 按拍压缩：初稿超硬顶 → 趁 spans 还在按拍收紧（≤3 轮） ----------------
+    # 放在 ④ 落盘**之前**（Ruling：落盘/快照/记忆一次成型，免压缩后二次记忆提取；
+    # 设计裁决「⑤ 前、spans 还在」两款都满足）。压缩只动长度不动情节 → 不复审。
+    if words > cap and not spans:
+        notes.append("单发兜底稿无拍区间——跳过按拍压缩，超顶交 ⑥.5 审批门")
+    compress_rounds = 0
+    while (words > cap and compress_rounds < LENGTH_COMPRESS_MAX
+           and spans and revise_mod is not None):
+        idx = most_over_budget_beat(spans, budgets, body)
+        if idx is None:
+            break
+        s, e = spans[idx]
+        beat_budget = budgets[idx] if idx < len(budgets) else target
+        new_beat = await revise_mod.rewrite_overlong_beat(
+            provider=provider, llm=llm, prompts=prompts, emit=emit, doc=doc,
+            materials=ctx.materials, beat_text=body[s:e],
+            prev_text=body[max(0, s - 600):s], next_text=body[e:e + 400],
+            budget=beat_budget, meter=meter)
+        if not new_beat.strip() or len(new_beat) >= e - s:
+            break                              # 压不动：出循环，超顶交 ⑥.5 门
+        candidate_words = count_words(body[:s] + new_beat + body[e:])
+        if candidate_words < int(target * LENGTH_SHORT_FACTOR):
+            notes.append(f"按拍压缩第{compress_rounds + 1}轮会把全章压到 "
+                         f"{candidate_words} 字（< 下限 {int(target * LENGTH_SHORT_FACTOR)}）"
+                         "——该轮不采纳")
+            break                              # RF#3：防压穿下限
+        body, spans = splice_with_spans(body, spans, s, e, new_beat)
+        compress_rounds += 1
+        words = count_words(body)
+        notes.append(f"按拍压缩第{compress_rounds}轮：第{idx + 1}拍 "
+                     f"{e - s}→{len(new_beat)} 字，全章 {words} 字")
+    if compress_rounds and words <= cap:
+        notes.append(f"按拍压缩达标（{words} 字 ≤ 硬顶 {cap}）")
 
     # ---------------- ④ 落盘：meta 全量合并 + write_chapter + 快照 + 记忆提取 + chapter_done ----------------
     meta = dict(doc.meta)
@@ -697,17 +734,43 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
     elif report.serious:
         notes.append("去味链未就绪（harness.writing.revise 缺失）——AI 味超标未处理")
 
-    # ---------------- ⑥.5 P41 章长硬顶终检：压缩后仍超顶 → 未成功，不置 done ----------------
-    # ⑤ 整章压缩 + ⑥ 去味都跑完后字数仍超 length_cap → 本章判未成功：留 status="writing"
-    # 半成品（L2 语义：下次 run 捡起来重做），绝不让超标章标 done 被幂等门永远跳过。
-    # W6 设计取舍（2026-11-24 缺陷复审裁定）：chapter_done 事件与失败稿记忆提取都在
-    # 本终检**之前**——over_length 失败章的 memory/索引在重做前的窗口期会被其它章检索到。
-    # 接受理由：重做幂等（重提取先清后建），窗口期短；把事件改名/后置会打断
-    # 「每章恰一次 chapter_done」的既有消费契约，代价大于收益（见 ledger）。
+    # ---------------- ⑥.5 P45 超顶审批门：压缩/去味后仍超顶 → 问用户，不再整章回滚 ----------------
+    # 出口只有三个：接受落盘（ui=None 自动接受 + 显著注记）/ 跳过本章（回 planned，
+    # 草稿留盘，run 继续下一章）/ 终止 run。回滚路径已删除（P41 的 return False
+    # "over_length" 语义废弃）——整章重来的代价（实测 5 次尝试/3 小时）远大于带注记落盘。
     if words > length_cap(target):
-        usage_all = usage_add(usage_all, meter.total)
-        _refresh_corpus_paths(store, index, seq)
-        return False, "over_length", usage_all, "", body
+        cap = length_cap(target)
+        picked = 0
+        if ui is None:
+            notes.append(f"超顶 {words} 字（硬顶 {cap}）未经确认落盘"
+                         "——无交互上下文自动接受")
+        else:
+            options = ["接受现状落盘（标 done，显著标注超顶）",
+                       "跳过本章（回 planned，草稿留盘，run 继续下一章）",
+                       "终止本次写作 run"]
+            question = (f"第{seq}章《{title}》压缩 {LENGTH_COMPRESS_MAX} 轮后仍超硬顶："
+                        f"{words} 字 > 硬顶 {cap} 字（目标约 {target}）。如何处理？")
+            try:
+                choice = await ask_ui_async(ui, question, options, multi=False)
+                picked = choice.indices[0] if choice.indices else 2
+            except ApprovalCancelled:
+                picked = 2
+            if picked == 0:
+                notes.append(f"超顶 {words} 字（硬顶 {cap}）接受落盘（用户确认）")
+        if picked == 1:
+            # 跳过：回 planned（write_plot 幂等门会再捡起来）、草稿留盘、记忆不回滚
+            meta["status"] = "planned"
+            meta["word_count"] = words
+            doc.meta = meta
+            doc.body = body
+            store.write_chapter(doc)
+            usage_all = usage_add(usage_all, meter.total)
+            _refresh_corpus_paths(store, index, seq)
+            return False, "gate_skip", usage_all, "", body
+        if picked == 2:
+            usage_all = usage_add(usage_all, meter.total)
+            _refresh_corpus_paths(store, index, seq)
+            return False, "gate_abort", usage_all, "", body
 
     # ---------------- ⑦ 定稿：全部节点跑完才把 status 置 "done" ----------------
     # 中间态是 "writing"（L2）：中途崩溃 → 留在 "writing" → 下次 run 会重做这一章，
@@ -944,9 +1007,17 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
         ok, reason, usage, line, body = await _write_one_chapter(
             store, llm, provider, prompts, settings, emit,
             doc=doc, plot=plot, beats=beats, prev_tail=prev_tail, target=target,
-            mem=mem, roster=roster, index=index, intent_block=intent_block)
+            mem=mem, roster=roster, index=index, intent_block=intent_block, ui=ui)
         total_usage = usage_add(total_usage, usage)
         if not ok:
+            if reason == "gate_skip":
+                # P45 超顶门「跳过本章」：非失败语义——章回 planned、run 继续下一章
+                skipped += 1
+                lines.append(f"第{doc.seq}章：超顶未决，已跳过（回 planned，草稿留盘）")
+                continue
+            if reason == "gate_abort":
+                lines.append(f"第{doc.seq}章：用户终止写作（超顶未决）")
+                break
             failed += 1
             lines.append(f"第{doc.seq}章：未成功（{_reason_label(reason)}）")  # 后续章不动（break）
             break

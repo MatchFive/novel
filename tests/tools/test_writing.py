@@ -153,9 +153,9 @@ def default_router(body):
     raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
 
-async def run_tool(store, llm, emit, args=None, settings=None):
+async def run_tool(store, llm, emit, args=None, settings=None, ui=None):
     return await write_plot(store, llm, PromptLoader(home_dir=store.root),
-                            settings or make_settings(), emit.emit, args or {})
+                            settings or make_settings(), emit.emit, args or {}, ui=ui)
 
 
 def _markers() -> tuple:
@@ -1303,19 +1303,22 @@ def test_length_cap_values():
     assert length_cap(8000) == 8000     # 目标 > 硬顶 → 目标优先
 
 
-def _over_cap_router(state, *, compressions):
-    """P41 测试路由：逐拍写 3200×2≈6400 字（超 4800 硬顶）；【待修正正文】整章压缩
-    按 compressions 队列依次出稿；审核恒通过（无逻辑问题，只有字数问题）。"""
+def _over_cap_router(state, *, rewrites):
+    """P45 测试路由：逐拍写 ≈2522×2=5044 字（预算 1500/拍、线 2250 → T3 拍级重写
+    与 ④.5 按拍压缩共用【要改的这一拍】通道，按 rewrites 队列依次出稿，用尽重复
+    末项；Exception 实例 → 抛出）。审核恒通过（无逻辑问题，只有字数问题）。"""
     def router(body):
         prompt = body["messages"][-1]["content"]
         if body.get("stream"):
-            if "【待修正正文】" in prompt:                # task.draft_revise 整章压缩
-                out = compressions[min(state["revise"], len(compressions) - 1)]
-                state["revise"] += 1
-                return {"chunks": out, "usage": U(5, 10)}
+            if "【要改的这一拍】" in prompt:
+                out = rewrites[min(state["rewrite"], len(rewrites) - 1)]
+                state["rewrite"] += 1
+                if isinstance(out, Exception):
+                    raise out
+                return {"chunks": [out], "usage": U(5, 10)}
             assert "【任务】" in prompt and "只写" in prompt
             state["draft"] += 1
-            return {"chunks": draft_chunks(3200), "usage": U(5, 10)}
+            return {"chunks": draft_chunks(2500), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
         if "【待审正文】" in prompt:
@@ -1326,56 +1329,58 @@ def _over_cap_router(state, *, compressions):
     return router
 
 
-async def test_over_cap_chapter_compressed_then_done(store, make_llm):
-    """P41：正文超硬顶 → length_over 成 blocking（不再只上报）→ 整章压缩达标 → 置 done。
+def _txt(n):
+    return "".join(draft_chunks(n))
 
-    压缩稿 3000 字 < 原稿 70%（4480）——同时钉住「length_over 驱动时整章重写的
-    截断防护下限换成目标 0.85×（防过度压缩），不再按原稿 70%」（否则真压缩必被
-    误判截断、永远保留超标原稿）。"""
+
+async def test_over_cap_chapter_compressed_then_done(store, make_llm):
+    """P45：初稿超硬顶 → ④.5 按拍压缩（不再整章压缩/回滚）→ 达标置 done。
+
+    T3 拍级重写先各试 3 次（重写稿不更短 → 全弃，拍保持 ≈2522）→ 章 5044 > 4800
+    → ④.5 第 7 次重写返回 806 字短拍 → 采用 → 全章 ≈3328 达标。"""
     write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
-    state = {"draft": 0, "revise": 0}
-    llm, _calls = make_llm(_over_cap_router(state, compressions=[draft_chunks(3000)]))
+    state = {"draft": 0, "rewrite": 0}
+    llm, _calls = make_llm(_over_cap_router(
+        state, rewrites=[_txt(2500)] * 6 + [_txt(800)]))
     collector = Collector()
     result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
     doc = store.read_chapter(1)
-    assert state["revise"] == 1                        # 整章压缩真的跑了
+    assert state["rewrite"] == 7                        # 6 次 T3 + 1 次按拍压缩
     assert doc.meta["status"] == "done"
     assert doc.meta["word_count"] <= 4800
+    assert "按拍压缩" in result.text
     assert "未成功" not in result.text
 
 
 async def test_over_cap_compression_iterates_until_under_cap(store, make_llm):
-    """P41：一轮压缩仍超硬顶（6400→5600）→ 计数未降但**严格变短**也收下继续压
-    （length_over 专用收敛放宽），第二轮压到 2900 达标 → done。
-
-    没有这条放宽：收敛守卫「计数未严格减少即停」会在第一轮就停在 5600/6400，
-    永远到不了硬顶以内。"""
+    """P45：一轮压缩仍超顶（2522→2418，章 4940 > 4800）→ 第二轮压另一拍 → 达标。"""
     write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
-    state = {"draft": 0, "revise": 0}
+    state = {"draft": 0, "rewrite": 0}
     llm, _calls = make_llm(_over_cap_router(
-        state, compressions=[draft_chunks(5600), draft_chunks(2900)]))
+        state, rewrites=[_txt(2500)] * 6 + [_txt(2400), _txt(1500)]))
     collector = Collector()
     result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
     doc = store.read_chapter(1)
-    assert state["revise"] == 2                        # 压了两轮才达标
+    assert state["rewrite"] == 8                        # 6 次 T3 + 2 轮压缩
     assert doc.meta["status"] == "done"
     assert doc.meta["word_count"] <= 4800
     assert "未成功" not in result.text
 
 
-async def test_over_cap_chapter_uncompressible_not_done(store, make_llm):
-    """P41：压到 MAX_REVISE 仍超硬顶 → 章判未成功（字数超标）、不置 done——
-    留 status="writing" 半成品，下次 run 捡起来重做（L2 语义）；观测零瞬时词。"""
+async def test_over_cap_uncompressible_ui_none_auto_accepts(store, make_llm):
+    """P45：压缩压不动（重写全失败）+ 无交互上下文（ui=None）→ 自动接受落盘
+    + 显著 notes 标注（不再判未成功/留 writing 半成品）。"""
     write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
-    state = {"draft": 0, "revise": 0}
-    llm, _calls = make_llm(_over_cap_router(state, compressions=[draft_chunks(5600)]))
+    state = {"draft": 0, "rewrite": 0}
+    llm, _calls = make_llm(_over_cap_router(
+        state, rewrites=[httpx.ReadTimeout("boom")]))
     collector = Collector()
     result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
     doc = store.read_chapter(1)
-    assert state["revise"] >= 1
-    assert "未成功（字数超标）" in result.text
+    assert state["rewrite"] == 3                        # 拍1/拍2 T3 各 1 次 + 压缩 1 次
+    assert doc.meta["status"] == "done"                 # 自动接受落盘
+    assert "未经确认" in result.text
     _assert_no_transient_markers(result.text)
-    assert doc.meta["status"] == "writing"             # 不置 done：下次 run 重做
 
 
 def test_deaify_call_passes_length_cap():
@@ -1570,3 +1575,111 @@ async def test_overlong_beat_rewrite_llm_failure_keeps_original(store, make_llm)
     assert state["rewrite"] == 1                              # 失败即停，不再重试
     doc = store.read_chapter(1)
     assert doc.body.startswith("第1段他沿着山道继续往前走")   # 首稿保留
+
+
+# ---------------------------------------------------------------- P45-T4 章级压缩 + 超顶审批门
+
+
+class _FakeChoice:
+    def __init__(self, indices):
+        self.indices = indices
+        self.note = None
+
+
+def _gate_ui(monkeypatch, picks):
+    """mock ask_ui_async：按 picks 队列依次返回（Exception 实例 → 抛出）；返回捕获 dict。"""
+    captured = {"questions": [], "options": None}
+
+    async def fake_ask(ui, question, options, multi=False):
+        captured["questions"].append(question)
+        captured["options"] = options
+        item = picks[min(len(captured["questions"]) - 1, len(picks) - 1)]
+        if isinstance(item, Exception):
+            raise item
+        return _FakeChoice(item)
+
+    monkeypatch.setattr("harness.tools.writing.ask_ui_async", fake_ask)
+    return captured
+
+
+def _over_cap_state():
+    return {"draft": 0, "rewrite": 0}
+
+
+async def test_compress_never_below_floor(store, make_llm):
+    """RF#3：压缩会把全章压到下限（target×0.85=2550）以下 → 该轮不采纳、出循环进门。"""
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
+    state = _over_cap_state()
+    llm, _ = make_llm(_over_cap_router(
+        state, rewrites=[_txt(2500)] * 6 + ["超短。" * 3]))   # 压缩稿 9 字 → 全章 ≈2531 < 2550
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
+    doc = store.read_chapter(1)
+    assert "该轮不采纳" in result.text
+    assert doc.meta["word_count"] > 4800                   # 未采纳 → 原稿超顶落盘
+    assert doc.meta["status"] == "done"                    # ui=None 自动接受
+
+
+async def test_gate_accept_marks_done_with_note(store, make_llm, monkeypatch):
+    """压缩压不动 → 审批门选「接受现状落盘」→ done + 确认注记；门文案钉死。"""
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
+    state = _over_cap_state()
+    llm, _ = make_llm(_over_cap_router(state, rewrites=[_txt(2600)]))  # 全部不更短 → 压不动
+    captured = _gate_ui(monkeypatch, [[0]])
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"}, ui=object())
+    doc = store.read_chapter(1)
+    assert doc.meta["status"] == "done"
+    assert "接受落盘（用户确认）" in result.text
+    assert "仍超硬顶" in captured["questions"][0]
+    assert captured["options"] == ["接受现状落盘（标 done，显著标注超顶）",
+                                   "跳过本章（回 planned，草稿留盘，run 继续下一章）",
+                                   "终止本次写作 run"]
+
+
+async def test_gate_skip_keeps_planned_and_continues(store, make_llm, monkeypatch):
+    """门选「跳过本章」→ 该章回 planned、草稿留盘；run **继续**写下一章（不 break）。"""
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承")),
+                           chapter(2, "题二", beats("二之起", "二之承"))])
+    state = _over_cap_state()
+    llm, _ = make_llm(_over_cap_router(state, rewrites=[_txt(2600)]))
+    captured = _gate_ui(monkeypatch, [[1], [0]])            # 第1章跳过、第2章接受
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"}, ui=object())
+    doc1, doc2 = store.read_chapter(1), store.read_chapter(2)
+    assert doc1.meta["status"] == "planned"                 # 回 planned
+    assert doc1.body.strip()                                # 草稿留盘
+    assert doc2.meta["status"] == "done"                    # 第2章照常写完
+    assert len(captured["questions"]) == 2
+    assert "成功 1 章" in result.text
+
+
+async def test_gate_cancel_aborts_run(store, make_llm, monkeypatch):
+    """门被取消（ApprovalCancelled）→ 终止 run：章留 writing、后续章不动、不计失败。"""
+    from harness.run.approval import ApprovalCancelled
+
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承")),
+                           chapter(2, "题二", beats("二之起", "二之承"))])
+    state = _over_cap_state()
+    llm, _ = make_llm(_over_cap_router(state, rewrites=[_txt(2600)]))
+    _gate_ui(monkeypatch, [ApprovalCancelled()])
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"}, ui=object())
+    assert store.read_chapter(1).meta["status"] == "writing"
+    assert store.read_chapter(2).meta["status"] == "planned"   # 后续章不动
+    assert "用户终止" in result.text
+
+
+async def test_no_spans_skips_compress_goes_to_gate(store, make_llm, monkeypatch):
+    """RF#5：spans=[]（单发兜底稿无拍区间）超顶 → 跳过压缩直接进门，不得崩。"""
+    monkeypatch.setattr("harness.tools.writing.normalize_edges",
+                        lambda text, spans: (text, []))
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
+    state = _over_cap_state()
+    llm, _ = make_llm(_over_cap_router(state, rewrites=[httpx.ReadTimeout("boom")]))
+    collector = Collector()
+    result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
+    doc = store.read_chapter(1)
+    assert "无拍区间" in result.text
+    assert "未经确认" in result.text                        # ui=None 自动接受
+    assert doc.meta["status"] == "done"

@@ -58,7 +58,6 @@ from harness.writing.pure import (
     beat_index_at,
     ends_sentence,
     is_keep_whole,
-    length_cap,
     locate_for_target,
     max_chars_deaify,
     max_chars_rewrite_beat,
@@ -344,14 +343,11 @@ async def _recheck(*, provider, llm, prompts, doc, materials, text: str,
     llm_issues = normalize_issues((data or {}).get("issues"))
     fixed, fixed_spans, issues = apply_replace_issues(text, spans, llm_issues)
     words = count_words(fixed)
-    cap = length_cap(target_words)
     if words < int(target_words * LENGTH_SHORT_FACTOR):
         issues = list(issues) + [_length_issue(True, words, target_words)]
-    elif words > cap:
-        # P41：超硬顶 → blocking（length_over），驱动下一轮整章压缩（同 writing.py ③）。
-        # cap ≤ 1.6×目标恒成立 → 「偏长未超顶」区间不存在（W7：原 report-only elif
-        # 是死分支，已删）。
-        issues = list(issues) + [_length_over_issue(words, target_words, cap)]
+    # P45：复审**不再**重新生成 length_over——长度由 writing.py ③.5 按拍压缩 + ⑥.5
+    # 审批门收口，不进 revise 回路（杜绝「⑤ 整章压缩 + 新压缩循环」双重压缩）。
+    # 手工构造/旧快照里的 length_over 仍走 _revise_round 的 N1 整章压缩档（防御性保留）。
     return fixed, fixed_spans, issues
 
 

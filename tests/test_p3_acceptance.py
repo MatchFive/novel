@@ -127,12 +127,20 @@ def draft_chunks(seed, n_chars=1400):
 
 
 def good_router():
-    """逐拍流式（【任务】锁在场）+ select + review 全过的默认路由。"""
-    state = {"n": 0}
+    """逐拍流式（【任务】锁在场）+ select + review 全过的默认路由。
+
+    P45：拍1 预算 750、触发线 1125，≈1400 字首稿必触发拍级重写——重写通道回
+    **更长**的稿（≈1500 字）→ 单调收敛判据弃用，正文保持首稿合成不变；
+    重写不占用 稿N号 编号（独立计数）。"""
+    state = {"n": 0, "rw": 0}
 
     def router(body):
         prompt = body["messages"][-1]["content"]
         if body.get("stream"):
+            if "【要改的这一拍】" in prompt:               # P45 task.draft_rewrite_beat
+                state["rw"] += 1
+                return {"chunks": draft_chunks(f"超稿{state['rw']}号", 1500),
+                        "usage": U(5, 10)}
             assert "【任务】" in prompt and "只写" in prompt   # 逐拍锁在场
             state["n"] += 1
             return {"chunks": draft_chunks(f"稿{state['n']}号"), "usage": U(5, 10)}
@@ -201,8 +209,9 @@ async def test_full_chain_three_chapters(tmp_path):
         assert snap["revise_count"] == 0 and snap["deaified"] is False
         assert isinstance(snap["flavor_score"], (int, float))
         assert isinstance(snap["flavor_items"], list) and snap["at"]
-    # 调用序：逐章 select 1 + 逐拍 stream 2 + review 1 + 记忆提取 1 → 流式 6 + 非流式 9
-    assert len(stream_calls) == 6 and len(calls) - len(stream_calls) == 9
+    # 调用序：逐章 select 1 + 逐拍 stream 2 + review 1 + 记忆提取 1 → 非流式 9；
+    # P45：拍1（预算 750）每章触发 3 次重写（回稿更长全被弃用）→ 流式 6 + 3×3 = 15
+    assert len(stream_calls) == 15 and len(calls) - len(stream_calls) == 9
     assert result.usage is not None
 
     # 事件（events.log 实文件）：draft_progress 之外 chapter_start/done 交替、seq 递增
@@ -223,8 +232,9 @@ async def test_full_chain_three_chapters(tmp_path):
     progress = [e for e in evs if e["kind"] == "draft_progress"]
     assert progress and all(set(e["payload"]) == {"seq", "beat", "chars", "phase"}
                             for e in progress)
-    assert all(e["payload"]["phase"] == "draft" and e["payload"]["chars"] > 0
-               for e in progress)
+    # P45 重写帧：rewrite（T3 回路发起）+ revising（_rewrite_beat 内部流式）
+    assert all(e["payload"]["phase"] in ("draft", "rewrite", "revising")
+               and e["payload"]["chars"] > 0 for e in progress)
 
 
 # ---------------------------------------------------------------- 场景 2：replace 零 LLM 修复
