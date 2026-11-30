@@ -778,3 +778,54 @@ async def test_append_not_duplicated_on_rerun(store, make_llm):
     assert "幂等" in result.text or "跳过" in result.text
     assert len(calls3) == 0
     assert len(store.list_chapters()) == n_chapters
+
+
+async def test_force_clears_and_reexpands_all_beats(store, make_llm):
+    """P44 force：清拍重扩（全部章，含已有拍）——观测如实报、LLM 重扩两章。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    llm1, _ = make_llm(make_router(units_fn, headers_fn))
+    await run_tool(store, llm1, Collector(), {"plot_id": "1-1", "target_words": 3000})
+
+    llm2, calls2 = make_llm(make_router(units_fn, headers_fn))
+    result = await run_tool(store, llm2, Collector(),
+                            {"plot_id": "1-1", "target_words": 3000, "force": True})
+    assert "force 重排：清空 2 章节拍" in result.text
+    beats_calls = [c for c in calls2 if "【本章所属情节】" in c["messages"][0]["content"]]
+    assert len(beats_calls) == 2                       # 两章都重扩
+    assert all(_has := store.read_chapter(s).meta.get("beats") for s in (1, 2))
+
+
+async def test_force_done_chapter_body_byte_identical(store, make_llm):
+    """P44 force：done 章只动 beats 键——status/body 逐字节不动。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    llm1, _ = make_llm(make_router(units_fn, headers_fn))
+    await run_tool(store, llm1, Collector(), {"plot_id": "1-1", "target_words": 3000})
+    doc = store.read_chapter(1)
+    doc.meta["status"] = "done"
+    doc.body = "已定稿正文，一字不动。"
+    store.write_chapter(doc)
+    snapshot = store.read_chapter(1).body
+
+    def new_beats_fn(prompt):
+        m = re.search(r"【本章】第(\d+)章", prompt)
+        no = int(m.group(1))
+        payload, usage = beats_payload_ew(5, no, 600)
+        return payload.replace(f"第{no}章第", "重排拍"), usage
+
+    llm2, _ = make_llm(make_router(units_fn, headers_fn, new_beats_fn))
+    await run_tool(store, llm2, Collector(),
+                   {"plot_id": "1-1", "target_words": 3000, "force": True})
+    after = store.read_chapter(1)
+    assert after.meta["status"] == "done"
+    assert after.body == snapshot
+    assert after.meta["beats"][0]["event"].startswith("重排拍")   # beats 确实重排

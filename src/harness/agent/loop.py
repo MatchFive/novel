@@ -108,8 +108,9 @@ _FALLBACK_SIG = {
     "plan_arcs": "plan_arcs(args: {instruction}) -> 规划全书卷骨架并写盘（只产卷骨架，不产情节）",
     "master_plan": "master_plan(args: {vol?, instruction?}) -> 逐卷情节规划并写盘"
                    "（master_plan 段二，并发生成；先 plan_arcs 产卷骨架）",
-    "plan_chapters": "plan_chapters(args: {plot_id, target_words?}) -> 情节拆章三步+自查并写盘"
-                     "（plot_id 形如 \"1-2\"；先 master_plan 产情节）",
+    "plan_chapters": "plan_chapters(args: {plot_id, target_words?, force?}) -> 情节拆章三步+自查并写盘"
+                     "（plot_id 形如 \"1-2\"；先 master_plan 产情节；force=true 清拍重排——"
+                     "骨架/标题/正文不动）",
     "edit_by_command": "edit_by_command(args: {instruction}) -> 轻量修改 world.md/角色卡/卷骨架/情节"
                        "（diff 确认门后写盘；**不含章节标题与正文**——正文用 write_plot）",
     "write_plot": "write_plot(args: {plot_id, seq_from?, seq_to?}) -> 逐章写章节正文"

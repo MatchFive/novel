@@ -402,8 +402,9 @@ async def plan_chapters(store: ProjectStore, llm: OpenAICompatClient, prompts: P
     # ---------------- 幂等门：meta plot_id 与 "{vol}-{seq}" 完全相等才算命中 ----------------
     chapters = _safe_chapters(store)
     mine = [c for c in chapters if str(c.meta.get("plot_id") or "") == ref]
+    force = bool(args.get("force"))
     missing_beats = [c for c in mine if not _has_beats(c.meta)]
-    if mine and not missing_beats:
+    if mine and not missing_beats and not force:
         return ToolResult(
             text=f"plan_chapters：情节「{plot['title']}」({ref}) 已拆 {len(mine)} 章"
                  f"且全部有节拍——跳过（幂等）", usage=None)
@@ -425,6 +426,15 @@ async def plan_chapters(store: ProjectStore, llm: OpenAICompatClient, prompts: P
     total_usage: CompletionUsage | None = None
     lines: list[str] = []
     units_by_seq: dict[int, list[dict]] = {}   # beats 变量组装用：章 seq → 所辖 slim 段
+
+    if force and mine:
+        # force 重排（P44）：清拍走「只补 beats」分支全量重扩——只动 beats 键，
+        # status/body/word_count/标题/章号全不动（done 章重排的 beats 只是记录）。
+        for c in mine:
+            c.meta.pop("beats", None)
+            store.write_chapter(c)
+        missing_beats = list(mine)
+        lines.append(f"force 重排：清空 {len(mine)} 章节拍（骨架/标题/正文不动）")
 
     if missing_beats:
         # 只补 beats：units 从各章 meta 取（写盘契约所存 slim 段）
