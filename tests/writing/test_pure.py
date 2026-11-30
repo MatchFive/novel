@@ -12,7 +12,7 @@ def test_constants():
     assert pure.REPORT_ONLY_TYPES == frozenset({"ai_flavor", "length"})
     # P41：length_over（超硬顶）是结构性问题 → 允许整章重写（压缩）兜底
     assert pure.FULL_REWRITE_TYPES == frozenset({"outline", "length_over"})
-    assert pure.LENGTH_HARD_CAP == 5000
+    assert pure.LENGTH_HARD_CAP == 6500   # P45 改档（用户 2026-11-30：最优5000/顶6500）
     assert pure.BEAT_MIN_WORDS == 300
     assert pure.TAIL_PREV_CHAPTER == 2000
     assert pure.TAIL_BEAT == 1500
@@ -232,3 +232,27 @@ class TestIsKeepWhole:
         old = "x" * 100
         assert pure.is_keep_whole("x" * 70, old) is True
         assert pure.is_keep_whole("x" * 69, old) is False
+
+
+class TestP45BeatOverLine:
+    def test_length_cap_6500(self):
+        assert pure.length_cap(5000) == 6500
+        assert pure.length_cap(3000) == 4800          # 公式不变：min(3000×1.6, 6500)
+
+    def test_beat_over_line(self):
+        assert pure.beat_over_line(500) == 800        # max(750, 800)
+        assert pure.beat_over_line(1000) == 1500      # max(1500, 1300)
+
+    def test_most_over_budget_beat(self):
+        body = "x" * 3000
+        spans = [[0, 600], [600, 1800], [1800, 3000]]   # 拍长 600/1200/1200
+        budgets = [500, 500, 1100]
+        assert pure.most_over_budget_beat(spans, budgets, body) == 1   # 超 700 > 拍3 超 100
+        assert pure.most_over_budget_beat([], budgets, body) is None
+        assert pure.most_over_budget_beat(spans, [700, 1300, 1300], body) is None  # 无超预算拍
+
+    def test_p45_constants(self):
+        assert pure.BEAT_OVER_FACTOR == 1.5
+        assert pure.BEAT_OVER_SLACK == 300
+        assert pure.BEAT_REWRITE_MAX == 3
+        assert pure.LENGTH_COMPRESS_MAX == 3

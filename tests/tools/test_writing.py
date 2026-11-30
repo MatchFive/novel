@@ -1292,12 +1292,13 @@ def test_repl_components_register_write_plot(tmp_path, monkeypatch):
 
 
 def test_length_cap_values():
-    """硬顶公式 cap = max(min(1.6×目标, 5000), 目标)：永不超 5000（用户 2026-11-24
-    指令「不能超过5000字一章」），目标本身超 5000 时目标优先（门禁不能比目标还低），
-    也永不低过目标（否则永远写不达标）。"""
+    """硬顶公式 cap = max(min(1.6×目标, 6500), 目标)：永不超 6500（用户 2026-11-30
+    指令「最优5000左右、最多不能超过6500」，P45 改档；前身 P41 ≤5000），目标本身超
+    6500 时目标优先（门禁不能比目标还低），也永不低过目标（否则永远写不达标）。"""
     from harness.writing.pure import length_cap
-    assert length_cap(3000) == 4800     # 1.6×3000=4800 < 5000 → 取 1.6×
-    assert length_cap(4000) == 5000     # 1.6×4000=6400 超硬顶 → 压回 5000
+    assert length_cap(3000) == 4800     # 1.6×3000=4800 < 6500 → 取 1.6×
+    assert length_cap(4000) == 6400     # 1.6×4000=6400 < 6500 → 取 1.6×
+    assert length_cap(5000) == 6500     # 1.6×5000=8000 超硬顶 → 压回 6500
     assert length_cap(2500) == 4000
     assert length_cap(8000) == 8000     # 目标 > 硬顶 → 目标优先
 

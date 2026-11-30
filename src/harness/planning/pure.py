@@ -187,7 +187,7 @@ BUDGET_LINE_FACTOR = 1.2
 
 
 def budget_line(target: int) -> int:
-    """本章拍预估合计的预算线：``target × 1.2``（3500 → 4200，低于 5000 硬顶留浮动态）。"""
+    """本章拍预估合计的预算线：``target × 1.2``（3500 → 4200，低于 6500 硬顶留浮动态）。"""
     return int(int(target) * BUDGET_LINE_FACTOR)
 
 

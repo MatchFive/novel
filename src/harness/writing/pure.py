@@ -13,6 +13,9 @@ from harness.text import as_list, as_text, collapse_repeats, locate_quote, strip
 
 __all__ = [
     "BEAT_MIN_WORDS",
+    "BEAT_OVER_FACTOR",
+    "BEAT_OVER_SLACK",
+    "BEAT_REWRITE_MAX",
     "BUDGET_CHARS",
     "DEAIFY_ROUNDS",
     "EDIT_LEN_FACTOR",
@@ -20,6 +23,7 @@ __all__ = [
     "FULL_REWRITE_TYPES",
     "KEEP_BEAT_FACTOR",
     "KEEP_WHOLE_FACTOR",
+    "LENGTH_COMPRESS_MAX",
     "LENGTH_HARD_CAP",
     "LENGTH_LONG_FACTOR",
     "LENGTH_SHORT_FACTOR",
@@ -34,6 +38,7 @@ __all__ = [
     "apply_replace_issues",
     "apply_spans",
     "beat_index_at",
+    "beat_over_line",
     "beat_word_budgets",
     "ends_sentence",
     "is_keep_whole",
@@ -43,6 +48,7 @@ __all__ = [
     "max_chars_deaify",
     "max_chars_rewrite_beat",
     "max_chars_single_shot",
+    "most_over_budget_beat",
     "normalize_edges",
     "normalize_issues",
     "splice_with_spans",
@@ -80,17 +86,51 @@ BUDGET_CHARS = 40000
 # 审核长度护栏：当前字数 < 目标 × 0.85 记「偏短」；> 目标 × 1.6 记「偏长」（seed 1001/1009）。
 LENGTH_SHORT_FACTOR = 0.85
 LENGTH_LONG_FACTOR = 1.6
-# 章长**硬顶**（P41，用户 2026-11-24 指令「不能超过5000字一章」）：超过即 blocking
-# （type=length_over，整章压缩），压不下来章判未成功、不置 done。偏短仍只上报
-# （length ∈ REPORT_ONLY_TYPES 语义不动）——字数不足的正解是补细纲，不靠注水。
-LENGTH_HARD_CAP = 5000
+# 章长**硬顶**（P45，用户 2026-11-30 指令「最优 5000 左右、最多不能超过 6500」；
+# 前身 P41「不能超过5000字一章」）：超过即触发按拍压缩（≤LENGTH_COMPRESS_MAX 轮），
+# 仍超 → 审批门升级问用户（ui=None 自动接受+标注），**不再整章回滚**。
+# 偏短仍只上报（length ∈ REPORT_ONLY_TYPES 语义不动）——字数不足的正解是补细纲，不靠注水。
+LENGTH_HARD_CAP = 6500
+
+# P45 拍级长度执行：拍实际长度 > beat_over_line(预算) 即触发**该拍重写**（不截停）。
+# 触发线 = max(预算 × 1.5, 预算 + 300)——几十字浮动不重写，避免为噪声烧调用。
+BEAT_OVER_FACTOR = 1.5
+BEAT_OVER_SLACK = 300
+# 每拍最多重写次数（首写不计）；耗尽接受最短稿继续（循环单调收敛：只采纳更短的稿）。
+BEAT_REWRITE_MAX = 3
+# 章级按拍压缩最多轮数（⑥.5 终检仍超顶 → 审批门，不再回滚）。
+LENGTH_COMPRESS_MAX = 3
+
+
+def beat_over_line(budget: int) -> int:
+    """拍级重写触发线：``max(预算 × BEAT_OVER_FACTOR, 预算 + BEAT_OVER_SLACK)``。"""
+    return max(int(int(budget) * BEAT_OVER_FACTOR), int(budget) + BEAT_OVER_SLACK)
+
+
+def most_over_budget_beat(spans: list[list[int]], budgets: list[int],
+                          body: str) -> int | None:
+    """超出自身预算**最多**的拍的下标（0 基）——章级压缩的选拍唯一出口。
+
+    拍长 = ``len(body[s:e])``；``budgets`` 越界的拍跳过；无 spans / 无超预算拍 → None
+    （单发兜底稿 spans=[] 时调用方直接进审批门，不做按拍压缩）。
+    """
+    best: int | None = None
+    best_over = 0
+    for i, span in enumerate(spans):
+        if i >= len(budgets):
+            break
+        s, e = span
+        over = len(body[s:e]) - int(budgets[i])
+        if over > best_over:
+            best, best_over = i, over
+    return best
 
 
 def length_cap(target: int) -> int:
     """本章字数硬顶：``max(min(目标 × 1.6, LENGTH_HARD_CAP), 目标)``。
 
-    三档语义：① 常规目标（≤3125）→ 1.6× 目标（与原「偏长」阈值同值，但从上报升级为
-    门禁）；② 目标 3125–5000 → 压回 5000 硬顶；③ 目标本身 >5000 → 目标优先
+    三档语义：① 常规目标（≤4062）→ 1.6× 目标（与原「偏长」阈值同值，但从上报升级为
+    门禁）；② 目标 4063–6500 → 压回 6500 硬顶；③ 目标本身 >6500 → 目标优先
     （门禁不能比目标还低，否则永远写不达标）。
     """
     return max(min(int(target * LENGTH_LONG_FACTOR), LENGTH_HARD_CAP), target)
