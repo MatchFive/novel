@@ -503,7 +503,7 @@ async def plan_chapters(store: ProjectStore, llm: OpenAICompatClient, prompts: P
         lines.append(f"剧情描述 {len(units)} 段 → 归组 {len(docs)} 章（目标 {target_words} 字/章）")
 
     # ---------------- 5.3 beats：逐章串行 + 溢出承接（P44）→ 写盘 ChapterDoc ----------------
-    ok, failed, busage, _leftover_carry, beat_notes = await _expand_beats(
+    ok, failed, busage, leftover_carry, beat_notes = await _expand_beats(
         store, llm, provider, prompts, plot=plot,
         docs=docs, units_of=units_by_seq,
         target_words=target_words,
@@ -559,6 +559,29 @@ async def plan_chapters(store: ProjectStore, llm: OpenAICompatClient, prompts: P
         if still:
             check_line += "；仍有重复：" + "、".join(still)   # 只提示不阻断不改写
         lines.append(check_line)
+
+    # ---------------- 5.5 末章溢出：leftover carry → 新增章接收 + 全书重排（P44） ----------------
+    # 放 selfcheck 之后：自查/修复用的是重排前 seq（与盘一致）；重排后不再写任何 doc。
+    if leftover_carry:
+        new_seq = max(store.max_chapter_seq(),
+                      max((c.seq for c in _safe_chapters(store)), default=0)) + 1
+        first_event = str(leftover_carry[0].get("event") or "").strip()
+        title = first_event[:12] or f"情节{plot_seq}溢出章"
+        store.write_chapter(ChapterDoc(seq=new_seq, meta={
+            "seq": new_seq, "title": title, "objective": title,
+            "status": "planned", "beats": leftover_carry,
+            "plot_id": ref, "units": [], "target_words": target_words,
+        }, body=""))
+        lines.append(f"情节末章溢出，新增第{new_seq}章接收 {len(leftover_carry)} 拍")
+        # 惰性 import（防 tools 模块环，照 5.3 写作闸 import characters 先例）：
+        # 两阶段中转重排全书 1..N（排序键 卷→情节→章号），新章自动落情节末尾、
+        # 其后章整体平移；章文件/记忆/锚点同步由既有机制保证。
+        from harness.tools.modify import resequence_chapters
+        reseq_note = resequence_chapters(store, {})
+        if reseq_note:
+            lines.append(reseq_note)
+        emit("chapters_planned", {"plot_id": ref, "plot_title": plot_title,
+                                  "phase": "append", "beats": len(leftover_carry)})
 
     head = (f"plan_chapters：情节「{plot_title}」({ref}) "
             + ("补 beats 完成" if missing_beats else "拆章完成"))

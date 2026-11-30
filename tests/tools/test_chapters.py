@@ -697,3 +697,84 @@ async def test_beats_prompt_carries_expected_words_contract(store, make_llm):
                         if "【本章所属情节】" in c["messages"][0]["content"])
     assert "expected_words" in beats_prompt
     assert "weight" not in beats_prompt
+
+
+async def test_plot_end_overflow_appends_chapter_and_resequences(store, make_llm):
+    """P44：情节末章溢出 → 新增章接收尾拍 + resequence 平移后续章（正文不动）。
+
+    布景走真实重拆路径：先全量拆 1-1（2 章），再补一章 1-2（seq=3，带正文），
+    清 1-1 两章 beats 后重跑（只补 beats 分支）——末章 6 拍×800 溢出 1 拍无处可移。
+    """
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    llm1, _ = make_llm(make_router(units_fn, headers_fn))
+    await run_tool(store, llm1, Collector(), {"plot_id": "1-1", "target_words": 3000})
+    for seq in (1, 2):
+        doc = store.read_chapter(seq)
+        doc.meta.pop("beats", None)
+        store.write_chapter(doc)
+    store.write_chapter(ChapterDoc(seq=3, meta={
+        "seq": 3, "title": "后续情节章", "status": "planned", "plot_id": "1-2",
+        "beats": [{"event": "后续拍", "expected_words": 500}]}, body="后续情节正文"))
+
+    def beats_fn(prompt):
+        m = re.search(r"【本章】第(\d+)章", prompt)
+        no = int(m.group(1))
+        if no == 2:
+            return beats_payload_ew(6, 2, 800)   # 末章 Σ4800 > 3600，min_keep=5 → 移 1 拍
+        return beats_payload_ew(5, no, 600)
+
+    llm2, _ = make_llm(make_router(units_fn, headers_fn, beats_fn))
+    collector = Collector()
+    result = await run_tool(store, llm2, collector, {"plot_id": "1-1", "target_words": 3000})
+
+    chapters = store.list_chapters()
+    assert [c.seq for c in chapters] == [1, 2, 3, 4]
+    new_ch = chapters[2]                       # resequence 后新章插在 1-1 末尾 = seq 3
+    assert new_ch.meta["plot_id"] == "1-1"
+    assert [b["event"] for b in new_ch.meta["beats"]] == ["第2章第6拍"]
+    assert new_ch.meta["status"] == "planned"
+    moved_ch = chapters[3]                     # 原 1-2 情节章平移 3→4
+    assert moved_ch.meta["plot_id"] == "1-2"
+    assert moved_ch.body == "后续情节正文"      # 正文一字不动
+    assert moved_ch.meta["beats"] == [{"event": "后续拍", "expected_words": 500}]
+    assert "新增" in result.text
+    assert any(p.get("phase") == "append" for _, p in collector.events)
+
+
+async def test_append_not_duplicated_on_rerun(store, make_llm):
+    """新增章带 beats 落盘 → 重跑走幂等门（全有拍跳过），零 LLM 调用、章数不变。"""
+    def units_fn(prompt):
+        return units_payload(UNITS_4W)
+
+    def headers_fn(prompt):
+        return headers_payload([(1, "题一", "目标一"), (2, "题二", "目标二")])
+
+    llm1, _ = make_llm(make_router(units_fn, headers_fn))
+    await run_tool(store, llm1, Collector(), {"plot_id": "1-1", "target_words": 3000})
+    for seq in (1, 2):
+        doc = store.read_chapter(seq)
+        doc.meta.pop("beats", None)
+        store.write_chapter(doc)
+
+    def beats_fn(prompt):
+        m = re.search(r"【本章】第(\d+)章", prompt)
+        no = int(m.group(1))
+        if no == 2:
+            return beats_payload_ew(6, 2, 800)
+        return beats_payload_ew(5, no, 600)
+
+    llm2, _ = make_llm(make_router(units_fn, headers_fn, beats_fn))
+    await run_tool(store, llm2, Collector(), {"plot_id": "1-1", "target_words": 3000})
+    n_chapters = len(store.list_chapters())
+    assert n_chapters == 3                     # 2 + 新增 1
+
+    llm3, calls3 = make_llm(make_router(units_fn, headers_fn))
+    result = await run_tool(store, llm3, Collector(), {"plot_id": "1-1", "target_words": 3000})
+    assert "幂等" in result.text or "跳过" in result.text
+    assert len(calls3) == 0
+    assert len(store.list_chapters()) == n_chapters
