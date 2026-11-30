@@ -211,6 +211,30 @@ async def _rewrite_beat(*, provider, llm, prompts, emit, doc, materials,
     return text
 
 
+async def rewrite_overlong_beat(*, provider, llm, prompts, emit, doc, materials,
+                                beat_text: str, prev_text: str, next_text: str,
+                                budget: int,
+                                meter: UsageMeter | None = None) -> str:
+    """P45 超长拍重写：让模型把**这一拍**收紧到预算附近（复用 task.draft_rewrite_beat）。
+
+    合成一条 length 意见走既有按拍重写管线（prompt/流式/额度全复用，不另造模板）。
+    ``_RoundFailed``（api/timeout/bad_json 等确定性失败）→ 返回 ``""``——**不抛出**：
+    拍级重写失败不得判死整章，调用方保留当前最短稿继续。
+    """
+    issue = {"type": "length",
+             "issue": (f"本拍超长：预算约 {budget} 字，实际 {len(beat_text)} 字"
+                       "——必须收紧到预算附近"),
+             "suggestion": ("删冗余描写与重复信息，保留动作/对白/关键信息；"
+                            "只写本拍，不得越界写别拍内容。")}
+    try:
+        return await _rewrite_beat(
+            provider=provider, llm=llm, prompts=prompts, emit=emit, doc=doc,
+            materials=materials, beat_text=beat_text, prev_text=prev_text,
+            next_text=next_text, issues=[issue], meter=meter)
+    except _RoundFailed:
+        return ""
+
+
 async def _revise_by_beat(*, provider, llm, prompts, emit, doc, materials,
                           text: str, spans: list[list[int]],
                           remaining: list[dict],

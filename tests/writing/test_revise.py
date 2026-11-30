@@ -558,3 +558,40 @@ async def test_deaify_usage_accumulated(store, make_llm):
     assert changed is True
     assert sum(1 for b in calls if b.get("stream")) == 0   # 只跑定点一轮
     assert meter.total == CompletionUsage(prompt_tokens=2, completion_tokens=3)
+
+
+# ---------------------------------------------------------------- P45 超长拍重写助手
+
+
+class TestRewriteOverlongBeat:
+    async def test_passes_budget_issue_and_returns_text(self, store, make_llm):
+        captured = {}
+
+        def router(body):
+            prompt = body["messages"][-1]["content"]
+            assert body.get("stream") and "【要改的这一拍】" in prompt
+            captured["prompt"] = prompt
+            return {"chunks": ["收紧后的拍。" * 10],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 10}}
+
+        llm, _ = make_llm(router)
+        out = await revise.rewrite_overlong_beat(
+            provider=ProviderConfig(base_url='https://api.test', api_key='k',
+                                    lite='m', standard='m', pro='m'), llm=llm, prompts=PromptLoader(home_dir=store.root),
+            emit=lambda k, p: None, doc=doc_of(BODY), materials=dict(MATERIALS),
+            beat_text=B1 * 3, prev_text="", next_text=B2, budget=500)
+        assert out == "收紧后的拍。" * 10
+        assert "本拍超长" in captured["prompt"]
+        assert "预算约 500 字" in captured["prompt"]
+
+    async def test_llm_failure_returns_empty_not_raises(self, store, make_llm):
+        def router(body):
+            return httpx.ReadTimeout("boom")
+
+        llm, _ = make_llm(router)
+        out = await revise.rewrite_overlong_beat(
+            provider=ProviderConfig(base_url='https://api.test', api_key='k',
+                                    lite='m', standard='m', pro='m'), llm=llm, prompts=PromptLoader(home_dir=store.root),
+            emit=lambda k, p: None, doc=doc_of(BODY), materials=dict(MATERIALS),
+            beat_text=B1 * 3, prev_text="", next_text=B2, budget=500)
+        assert out == ""
