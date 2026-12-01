@@ -252,7 +252,7 @@ def test_transient_error_prefix_and_no_circuit_breaker(store):
 
 
 def test_budget_exceeded_pauses(store):
-    usage = CompletionUsage(prompt_tokens=1_500_000, completion_tokens=600_000)
+    usage = CompletionUsage(prompt_tokens=6_000_000, completion_tokens=2_400_000)
     loop, llm, events, state = make_loop(store, [_finish()], usage=usage)
     result = asyncio.run(loop.run())
     assert result.status == "paused"

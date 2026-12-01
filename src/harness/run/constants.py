@@ -7,8 +7,10 @@ COOLDOWN_STEPS = 3
 MAX_PARALLEL = 6
 STEP_PLAN_MAX_STEPS = 12
 
-# token 预算（P1 员工主循环）：累计超线即暂停
-BUDGET_MAX_TOKENS = 2_000_000
+# token 预算（P1 员工主循环）：累计超线即暂停。
+# P46（2026-12-01）：2M → 8M——思考型模型（MiniMax-M3.1 系，思考不可关且计费）
+# 单章全链 ~24 万 token，长篇连写 run（18 章级）2M 必中途暂停；8M 仍保失控刹车语义。
+BUDGET_MAX_TOKENS = 8_000_000
 
 # 观测裁剪
 OBS_MAX = 1500
