@@ -255,6 +255,11 @@ async def extract_chapter_memory(*, mem: MemoryStore, llm: OpenAICompatClient,
         return "failed"
     tier, temp, mt = WRITING_ROUTING["task.memory_extract"]
     model = getattr(provider, tier, None) or provider.standard
+    # 思考型模型适配（P46）：MiniMax-M3.1 自适应思考不可关，思考 token 与正文
+    # 同吃 max_tokens——固定 4096 在长章上必被思考烧光（finish=length 空产出）。
+    # 取路由值与 resolve_max_tokens(prompt) 较大者，与 chapters/outline/plots 同口径。
+    from harness.llm.policy import resolve_max_tokens
+    mt = max(mt, resolve_max_tokens(len(prompt)))
 
     # 惰性导入同 _extract_obj：顶层 import 会与 tools 包成环
     from harness.tools.base import complete_structured

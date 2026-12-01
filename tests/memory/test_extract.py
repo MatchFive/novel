@@ -158,6 +158,30 @@ async def test_extract_writes_all_layers(mem, tmp_path):
     assert "幻觉丁" not in state and "幻觉丙" not in text
 
 
+async def test_extract_max_tokens_floor_scales_with_input(mem, tmp_path):
+    """思考型模型适配（P46）：max_tokens 取路由值与 resolve_max_tokens(prompt) 的
+    较大者——MiniMax-M3.1 自适应思考不可关，4096 起步必被思考烧光（finish=length
+    空产出）；长章按输入缩放兜底，与 chapters/outline/plots 调用点同口径。"""
+    from harness.llm.policy import resolve_max_tokens
+
+    captured: dict[str, int] = {}
+
+    class CapLLM(FakeLLM):
+        async def complete(self, messages, *, model, temperature, max_tokens):
+            captured["max_tokens"] = max_tokens
+            return await super().complete(messages, model=model,
+                                          temperature=temperature, max_tokens=max_tokens)
+
+    llm = CapLLM([extract_payload()])
+    status = await extract_chapter_memory(
+        mem=mem, llm=llm, prompts=loader(tmp_path / "home"), settings=make_settings(),
+        doc=doc(body="甲" * 6000), cast_cards=CAST)
+    assert status == "extracted"
+    prompt = llm.calls[0]
+    assert len(prompt) > 8192                       # 长章前提：输入本身就超旧额度
+    assert captured["max_tokens"] == max(4096, resolve_max_tokens(len(prompt)))
+
+
 async def test_extract_prompt_renders_cast_and_body(mem, tmp_path):
     """提示词 = 逐字模板渲染：cast_cards 名册行（seed :69-71 口径）+ 章节正文。"""
     llm = FakeLLM([extract_payload()])
