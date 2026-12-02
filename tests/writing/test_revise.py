@@ -339,6 +339,38 @@ async def test_deaify_targeted_drops_overlong_and_keeps_better(store, make_llm):
     assert sum(1 for b in calls if b.get("stream")) == 0
 
 
+async def test_deaify_max_tokens_floor_scales_with_input(store, make_llm):
+    """P46 纪律补齐（P46-M1 去味两档）：deaify 定点（路由 4096）与整章兜底（8192）
+    的 max_tokens 都按 resolve_max_tokens 兜底——思考型模型思考与正文同吃预算，
+    固定额度必饿死（finish=length 空产出 → 定点零落地/兜底白跑）。"""
+    from harness.llm.policy import resolve_max_tokens
+
+    body = FLAVOR_BODY * 8                       # ~5000 字：兜底 prompt > 4096 → 地板 > 8192
+    assert detect(body).serious
+    seen = {}
+
+    def router(req_body):
+        prompt = req_body["messages"][-1]["content"]
+        if req_body.get("stream"):
+            assert "【待改正文】" in prompt
+            seen["whole"] = (req_body["max_tokens"], len(prompt))
+            return {"chunks": ["改"]}              # 短稿被 <70% 拒收——只验 max_tokens
+        if "【被点名的片段】" in prompt:
+            seen["edits"] = (req_body["max_tokens"], len(prompt))
+            return json.dumps({"edits": []}, ensure_ascii=False)   # 零落地 → 进兜底
+        raise AssertionError(f"路由不到：{prompt[:60]}…")
+
+    llm, _calls = make_llm(router)
+    doc = doc_of(body)
+    await revise.deaify_if_needed(
+        store=store, llm=llm, prompts=PromptLoader(home_dir=store.root),
+        emit=lambda k, p: None, doc=doc, report=detect(body))
+    mt, plen = seen["edits"]
+    assert mt == max(4096, resolve_max_tokens(plen)) and mt > 4096
+    mt, plen = seen["whole"]
+    assert mt == max(8192, resolve_max_tokens(plen)) and mt > 8192
+
+
 async def test_deaify_whole_fallback_and_worse_score_rejected(store, make_llm):
     """定点零落地（edits 全被丢弃）→ 整章兜底；兜底稿分数反升 → 拒绝，doc.body 不动。"""
     worse = "不是结束，而是开始。" * 30               # 30 处否定对偶，分数远超原文

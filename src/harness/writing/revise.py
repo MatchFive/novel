@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 
 from harness.llm.client import OpenAICompatClient
+from harness.llm.policy import resolve_max_tokens
 from harness.prompts.loader import PromptLoader
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.text import count_words
@@ -555,7 +556,8 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         prompt = prompts.render("task.draft_deaify_edits",
                                 **build_deaify_edits_vars(brief, style_guide=style_guide))
         data, use, reason = await complete_structured(
-            llm, model=_model(provider, tier), temperature=temp, max_tokens=mt,
+            llm, model=_model(provider, tier), temperature=temp,
+            max_tokens=max(mt, resolve_max_tokens(len(prompt))),  # P46 纪律：思考与正文同吃预算
             prompt=prompt, extract=_extract_obj)
         if meter is not None:
             meter.add(use)   # usage 入账
@@ -590,7 +592,8 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         prompt = prompts.render("task.draft_deaify",
                                 **build_deaify_vars(hits, best_text, style_guide=style_guide))
         text, use, reason = await stream_collected(
-            llm, model=_model(provider, tier), temperature=temp, max_tokens=mt,
+            llm, model=_model(provider, tier), temperature=temp,
+            max_tokens=max(mt, resolve_max_tokens(len(prompt))),  # P46 纪律：思考与正文同吃预算
             system=_system(prompts), prompt=prompt,
             max_chars=max_chars_deaify(len(best_text)))
         if meter is not None:
