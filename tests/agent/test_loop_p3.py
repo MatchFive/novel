@@ -93,6 +93,7 @@ def make_settings():
 SELECT_OK = json.dumps({"world_titles": [], "character_names": [],
                         "keywords": [], "need_web": []}, ensure_ascii=False)
 REVIEW_PASS = json.dumps({"pass": True, "issues": []}, ensure_ascii=False)
+FLAVOR_SCAN_OK = json.dumps({"issues": []}, ensure_ascii=False)  # task.draft_flavor_scan（P47-2）
 EXTRACT_OK = json.dumps({"events": [], "character_events": [], "info_updates": [],
                          "promise_updates": [],
                          "state_updates": {"characters": [], "world": []}},
@@ -187,9 +188,10 @@ def test_write_plot_partial_ok(store):
     store.write_chapter(_chapter(1, "题一", ["一之起"]))
     store.write_chapter(_chapter(2, "题二", ["二之起"]))
     call = _write_plot_call()
-    # 消耗序：决策 → ch1 select → ch1 beat 流 → ch1 review → ch1 记忆提取 → ch2 select
+    # 消耗序：决策 → ch1 select → ch1 beat 流 → ch1 review → ch1 味检（P47-2）
+    # → ch1 记忆提取 → ch2 select
     # → ch2 beat 流×2（starved 扩额重试恰好两轮）→ finish 决策
-    script = [call, SELECT_OK, draft_chunks(), REVIEW_PASS, EXTRACT_OK,
+    script = [call, SELECT_OK, draft_chunks(), REVIEW_PASS, FLAVOR_SCAN_OK, EXTRACT_OK,
               SELECT_OK, STARVED, STARVED, _finish()]
     loop, llm, events, state = make_loop(store, script)
     result = asyncio.run(loop.run())

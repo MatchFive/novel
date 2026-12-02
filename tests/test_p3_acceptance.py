@@ -150,6 +150,8 @@ def good_router():
             return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # task.memory_extract（P4 挂点）
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
     return router
@@ -209,9 +211,9 @@ async def test_full_chain_three_chapters(tmp_path):
         assert snap["revise_count"] == 0 and snap["deaified"] is False
         assert isinstance(snap["flavor_score"], (int, float))
         assert isinstance(snap["flavor_items"], list) and snap["at"]
-    # 调用序：逐章 select 1 + 逐拍 stream 2 + review 1 + 记忆提取 1 → 非流式 9；
+    # 调用序：逐章 select 1 + 逐拍 stream 2 + review 1 + 味检 1 + 记忆提取 1 → 非流式 12；
     # P45：拍1（预算 750）每章触发 3 次重写（回稿更长全被弃用）→ 流式 6 + 3×3 = 15
-    assert len(stream_calls) == 15 and len(calls) - len(stream_calls) == 9
+    assert len(stream_calls) == 15 and len(calls) - len(stream_calls) == 12
     assert result.usage is not None
 
     # 事件（events.log 实文件）：draft_progress 之外 chapter_start/done 交替、seq 递增
@@ -261,6 +263,8 @@ async def test_replace_fix_zero_llm(tmp_path):
             return json.dumps({"pass": False, "issues": [issue]}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # 记忆提取（P4 挂点）
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
     router_state = {"n": 0}
@@ -275,15 +279,15 @@ async def test_replace_fix_zero_llm(tmp_path):
     assert snap["pass_review"] is True and snap["issues"] == []
     assert snap["revise_count"] == 0 and snap["deaified"] is False
     assert "审核通过" in result.text and "未通过" not in result.text
-    # 零额外 LLM：select 1 + stream 2 + review 1 + 记忆提取 1 = 5；无复审（review 锚点
+    # 零额外 LLM：select 1 + stream 2 + review 1 + 味检 1 + 记忆提取 1 = 6；无复审（review 锚点
     # 只出现 1 次）、无按拍重写（stream 全在 review 之前）
-    assert len(calls) == 5
+    assert len(calls) == 6
     n_stream = sum(1 for b in calls if b.get("stream"))
     assert n_stream == 2
     review_idx = next(i for i, b in enumerate(calls)
                       if not b.get("stream")
                       and "【待审正文】" in b["messages"][-1]["content"])
-    assert review_idx == len(calls) - 2                   # review 后是记忆提取（无复审/重写）
+    assert review_idx == len(calls) - 3                   # review 后是味检+记忆提取（无复审/重写）
     evs = [e for e in read_events(store) if e["kind"] != "draft_progress"]
     assert [e["kind"] for e in evs] == ["chapter_start", "chapter_done"]
     assert evs[-1]["payload"]["pass_review"] is True
@@ -323,6 +327,8 @@ async def test_blocking_beat_rewrite_then_deaify(tmp_path):
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
         if "你是小说记忆整理员" in prompt:                      # 记忆提取（初写/revise/deaify 后各一次）
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
     events = EventLog(store.root)
@@ -407,6 +413,8 @@ async def test_resume_after_failure(tmp_path):
             return SELECT_OK, U(1, 2)
         if "【待审正文】" in prompt:
             return REVIEW_PASS, U(3, 4)
+        if "你是 AI 腔侦察员" in prompt:                      # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # task.memory_extract（P4 挂点）
             return EXTRACT_OK, U(2, 3)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
@@ -437,8 +445,8 @@ async def test_resume_after_failure(tmp_path):
     three = store.read_chapter(3)                          # 无细纲：跳过、原样
     assert three.meta["status"] == "planned" and three.body == ""
     assert "第3章：无细纲，跳过" in result2.text and "跳过 1 章" in result2.text
-    # 只补第 2 章的调用：select 1 + stream 2 + review 1 + 记忆提取 1 = 5，全部锚定第 2 章细纲
-    assert len(calls2) == 5
+    # 只补第 2 章的调用：select 1 + stream 2 + review 1 + 味检 1 + 记忆提取 1 = 6，全部锚定第 2 章细纲
+    assert len(calls2) == 6
     assert sum(1 for b in calls2 if b.get("stream")) == 2
     prompts2 = [b["messages"][-1]["content"] for b in calls2]
     assert all("第1章第1拍" not in p and "题一" not in p for p in prompts2)
@@ -478,6 +486,8 @@ async def test_flavor_reproducible(tmp_path):
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
         if "你是小说记忆整理员" in prompt:                      # 记忆提取（初写 + deaify 后各一次）
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
     router_state = {"n": 0}

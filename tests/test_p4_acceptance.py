@@ -225,6 +225,8 @@ def writing_router(extract_for, select=SELECT_OK):
             return select, U(1, 2)
         if "【待审正文】" in prompt:
             return REVIEW_PASS, U(3, 4)
+        if "你是 AI 腔侦察员" in prompt:                      # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # task.memory_extract（P4 挂点）
             return extract_for(prompt), U(2, 3)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
@@ -260,7 +262,7 @@ async def test_reextract_idempotent_full_chain(tmp_path):
     assert lifecycle[-1]["payload"]["memory_status"] == "extracted"
     digest = (store.root / "memory" / "digests" / "vol-01.md").read_text(encoding="utf-8")
     assert "### 第1章《题一》" in digest and "夺镜" in digest
-    assert len(calls) == 5          # select 1 + stream 2 + review 1 + 记忆提取 1（digest 小不压缩）
+    assert len(calls) == 6          # select 1 + stream 2 + review 1 + 味检 1 + 记忆提取 1（digest 小不压缩）
 
     # 改正文 + 重提取（生产入口：与链上 _extract_memory 同一函数）
     doc = store.read_chapter(1)
@@ -434,6 +436,8 @@ async def test_backreference_locates_chapter_and_quote(tmp_path):
             return SELECT_OK, U(1, 2)
         if "【待审正文】" in prompt:
             return REVIEW_PASS, U(3, 4)
+        if "你是 AI 腔侦察员" in prompt:                      # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # 记忆提取照常（不经回指断言）
             return extract_payload_ch1(), U(2, 3)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")

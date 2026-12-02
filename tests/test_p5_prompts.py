@@ -103,7 +103,7 @@ def test_render_six_vars(loader):
 
 
 def test_writing_routing_pinned():
-    assert len(WRITING_ROUTING) == 19,        f"路由表键数漂移（陌生键失防）：{sorted(WRITING_ROUTING)}"
+    assert len(WRITING_ROUTING) == 20,        f"路由表键数漂移（陌生键失防）：{sorted(WRITING_ROUTING)}"
     for key, expected in EXPECTED_ROUTING.items():
         assert WRITING_ROUTING.get(key) == expected, \
             f"{key} 路由漂移：{WRITING_ROUTING.get(key)}"

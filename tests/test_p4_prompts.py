@@ -16,24 +16,27 @@ import pytest
 from harness.prompts.loader import PromptLoader
 from harness.writing.pure import WRITING_ROUTING
 
-PROMPT_KEYS = ("task.memory_extract", "task.digest_compress")
+PROMPT_KEYS = ("task.memory_extract", "task.digest_compress", "task.draft_flavor_scan")
 
 # 组装契约（brief「变量契约」节，与模板实际 {{}} 集合逐一相等）
 VAR_CONTRACT = {
     "task.memory_extract": {"cast_cards", "chapter_content"},
     "task.digest_compress": {"segments", "vol"},
+    "task.draft_flavor_scan": {"chapter_content"},
 }
 
 # 路由表钉死（brief 裁定 6：key → (tier 属性名, temperature, max_tokens)）
 EXPECTED_ROUTING = {
     "task.memory_extract": ("standard", 0.3, 4096),
     "task.digest_compress": ("lite", 0.3, 2048),
+    "task.draft_flavor_scan": ("standard", 0.2, 4096),
 }
 
 # 路由注释头（文件第一行逐字，惯例同 P3）
 ROUTING_HEADER = {
     "task.memory_extract": "<!-- tier: standard | temperature: 0.3 | max_tokens: 4096 -->",
     "task.digest_compress": "<!-- tier: lite | temperature: 0.3 | max_tokens: 2048 -->",
+    "task.draft_flavor_scan": "<!-- tier: standard | temperature: 0.2 | max_tokens: 4096 -->",
 }
 
 # 五键输出格式钉死（模板【输出格式】节必须含有的顶层键）
@@ -65,7 +68,7 @@ def test_var_set_matches_contract(loader, key):
 
 
 def test_writing_routing_pinned():
-    assert len(WRITING_ROUTING) == 19,        f"路由表键数漂移（陌生键失防）：{sorted(WRITING_ROUTING)}"
+    assert len(WRITING_ROUTING) == 20,        f"路由表键数漂移（陌生键失防）：{sorted(WRITING_ROUTING)}"
     for key, expected in EXPECTED_ROUTING.items():
         assert WRITING_ROUTING.get(key) == expected, \
             f"{key} 路由漂移：{WRITING_ROUTING.get(key)}"

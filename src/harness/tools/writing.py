@@ -57,6 +57,7 @@ from datetime import UTC, datetime
 
 from harness.config import Settings
 from harness.llm.client import CompletionUsage, OpenAICompatClient
+from harness.llm.policy import resolve_max_tokens
 from harness.memory.digest import DigestKeeper
 from harness.memory.extract import (
     REEXTRACT_FAIL_PREFIX,
@@ -722,6 +723,30 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
             # 复审新判出的 ai_flavor 引文（旧代码传修订前旧 issues，双信号失效一半）
             pass_review, blocking, issues = not re_blocking, re_blocking, re_issues
 
+    # ---------------- ⑥ 前置：LLM 味检（P47-2）----------------
+    # 确定性 detect 的盲区补网：语义级 AI 痕迹（拟声失实/微表情陈词/物理不合理
+    # 环境描写）正则判不出——去味前对 ⑤ 修正后的终稿做一次全篇扫描，点名引文
+    # 并入 ⑥ 定点名单（与审核 ai_flavor 引文同路：deaify 内部 locate_quote 定位
+    # 回正文，定位不到即弃）。调用失败不阻断（如实注记）。
+    scan_quotes: list[str] = []
+    if revise_mod is not None:
+        tier, temp, mt = WRITING_ROUTING["task.draft_flavor_scan"]
+        fprompt = prompts.render("task.draft_flavor_scan", chapter_content=body)
+        sdata, use, reason = await complete_structured(
+            llm, model=_tier_model(provider, tier), temperature=temp,
+            max_tokens=max(mt, resolve_max_tokens(len(fprompt))),  # P46：思考与正文同吃预算
+            prompt=fprompt, extract=_extract_obj)
+        _add(use)
+        if sdata is None:
+            notes.append(f"味检未完成（{_reason_label(reason or 'bad_json')}）——不阻断")
+        else:
+            for it in (sdata.get("issues") or []):
+                q = str((it or {}).get("quote") or "").strip()
+                if q and q in body and q not in scan_quotes:
+                    scan_quotes.append(q)
+            if scan_quotes:
+                notes.append(f"味检点名 {len(scan_quotes)} 处")
+
     # ---------------- ⑥ deaify 调用点：pass / revise 两路径统一执行 ----------------
     # seed 状态图 deaify 对每章都跑（审核通过的章照样去味）；触发判定（report.serious）
     # 在 deaify_if_needed 内部——不 serious 时零 LLM 调用原样返回，调用点无需自判。
@@ -732,6 +757,8 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
         # （独立审核 L1）。
         flavor_quotes = [str(i.get("quote") or "") for i in issues
                          if i.get("type") == "ai_flavor"]
+        # P47-2：味检点名引文并入（双信号外的第三来源——语义级，detect 判不出的）
+        flavor_quotes += [q for q in scan_quotes if q not in flavor_quotes]
         deaified = await revise_mod.deaify_if_needed(
             store=store, llm=llm, prompts=prompts, emit=emit, doc=doc, report=report,
             flavor_quotes=flavor_quotes, meter=meter,

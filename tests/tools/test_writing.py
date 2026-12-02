@@ -148,6 +148,8 @@ def default_router(body):
         return SELECT_OK, U(1, 2)
     if "【待审正文】" in prompt:
         return REVIEW_PASS, U(3, 4)
+    if "你是 AI 腔侦察员" in prompt:                      # task.draft_flavor_scan（P47-2 前置味检）
+        return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
     if "你是小说记忆整理员" in prompt:                      # task.memory_extract（P4 挂点）
         return EXTRACT_OK, U(2, 3)
     raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
@@ -439,6 +441,8 @@ async def test_blocking_revise_and_deaify_snapshot_reflects_final(store, make_ll
             return SELECT_OK, U(1, 2)
         if "你是小说记忆整理员" in prompt:                  # 记忆提取（初写/revise/deaify 后各一次）
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
     llm, _calls = make_llm(router)
@@ -501,9 +505,9 @@ async def test_write_three_chapters_happy_path(store, make_llm):
             assert payload["pass_review"] is True
             assert payload["words"] > 0
             assert payload["memory_status"] == "extracted"
-    # 每章 select 1 + beats 2 + review 1 + 记忆提取 1：流式 6 + 非流式 9
+    # 每章 select 1 + beats 2 + review 1 + 味检 1 + 记忆提取 1：流式 6 + 非流式 12
     n_stream = sum(1 for b in calls if b.get("stream"))
-    assert n_stream == 6 and len(calls) - n_stream == 9
+    assert n_stream == 6 and len(calls) - n_stream == 12
     assert result.usage is not None
 
 
@@ -633,7 +637,7 @@ async def test_pass_not_serious_skips_deaify(store, make_llm):
                       .read_text(encoding="utf-8"))
     assert snap["deaified"] is False
     n_stream = sum(1 for b in calls if b.get("stream"))
-    assert n_stream == 2 and len(calls) == 5               # select 1 + stream 2 + review 1 + 提取 1
+    assert n_stream == 2 and len(calls) == 6               # select 1 + stream 2 + review 1 + 味检 1 + 提取 1
 
 
 async def test_memory_extract_failure_noted_but_chapter_succeeds(store, make_llm):
@@ -703,6 +707,8 @@ async def test_memory_extract_reruns_after_revise_and_deaify(store, make_llm):
         if "你是小说记忆整理员" in prompt:                  # 三次提取各返回不同措辞
             state["extract"] += 1
             return extract_payload(state["extract"]), U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
     llm, _calls = make_llm(router)
@@ -1014,6 +1020,8 @@ async def test_backref_block_injected_into_draft_context(store, make_llm):
             return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
     llm, calls = make_llm(router)
@@ -1111,10 +1119,10 @@ async def test_write_plot_usage_includes_extraction(store, make_llm):
     write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
     llm, _calls = make_llm(default_router)
     result = await run_tool(store, llm, Collector(), {"plot_id": "1-1"})
-    # select 1×U(1,2) + 逐拍 2×U(5,10) + review 1×U(3,4) + 记忆提取 1×U(2,3)
+    # select 1×U(1,2) + 逐拍 2×U(5,10) + review 1×U(3,4) + 味检 1×U(3,4) + 记忆提取 1×U(2,3)
     assert result.usage is not None
-    assert result.usage.prompt_tokens == 1 + 5 + 5 + 3 + 2
-    assert result.usage.completion_tokens == 2 + 10 + 10 + 4 + 3
+    assert result.usage.prompt_tokens == 1 + 5 + 5 + 3 + 3 + 2
+    assert result.usage.completion_tokens == 2 + 10 + 10 + 4 + 4 + 3
 
 
 async def test_write_plot_usage_includes_revise_and_deaify(store, make_llm):
@@ -1145,6 +1153,8 @@ async def test_write_plot_usage_includes_revise_and_deaify(store, make_llm):
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                  # 记忆提取（初写/revise/deaify 后各一次）
             return EXTRACT_OK, U(2, 3)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
@@ -1152,10 +1162,10 @@ async def test_write_plot_usage_includes_revise_and_deaify(store, make_llm):
     llm, _calls = make_llm(router)
     result = await run_tool(store, llm, Collector(), {"plot_id": "1-1"})
     # select 1×(1,2) + 逐拍 2×(5,10) + review 2×(3,4) + revise 按拍重写 1×(5,10)
-    # + deaify 定点 1×(2,3) + 记忆提取 3×(2,3)
+    # + 味检 1×(3,4) + deaify 定点 1×(2,3) + 记忆提取 3×(2,3)
     assert result.usage is not None
-    assert result.usage.prompt_tokens == 1 + 5 + 5 + 3 + 3 + 5 + 2 + 2 + 2 + 2
-    assert result.usage.completion_tokens == 2 + 10 + 10 + 4 + 4 + 10 + 3 + 3 + 3 + 3
+    assert result.usage.prompt_tokens == 1 + 5 + 5 + 3 + 3 + 5 + 3 + 2 + 2 + 2 + 2
+    assert result.usage.completion_tokens == 2 + 10 + 10 + 4 + 4 + 10 + 4 + 3 + 3 + 3 + 3
 
 
 async def test_write_plot_observation_unchanged(store, make_llm):
@@ -1200,6 +1210,8 @@ async def test_write_plot_observation_unchanged(store, make_llm):
                 return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
             if "【资源目录（可挑选的内容）】" in prompt:
                 return SELECT_OK, U(1, 2)
+            if "你是 AI 腔侦察员" in prompt:              # task.draft_flavor_scan（P47-2 前置味检）
+                return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
             if "你是小说记忆整理员" in prompt:
                 state["extract"] += 1
                 if state["extract"] >= extract_fail_from:
@@ -1325,6 +1337,8 @@ def _over_cap_router(state, *, rewrites):
             return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
     return router
 
@@ -1416,6 +1430,8 @@ def _blocking_review_router(state):
             return SELECT_OK, U(1, 2)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
     return router
 
@@ -1509,8 +1525,48 @@ def _p45_router(state, *, first_beat_chars, rewrite_outputs):
             return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
     return router
+
+
+async def test_flavor_scan_quotes_reach_deaify(store, make_llm):
+    """P47-2 前置 LLM 味检：⑥ 去味前一次语义级扫描（task.draft_flavor_scan）——
+    确定性 detect 不 serious（零可改写命中）时，味检点名引文照样并入定点名单
+    触发定点去味；notes 如实注记。"""
+    state = {"draft": 0, "scan": 0, "deaify_prompt": ""}
+
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream"):
+            assert "【任务】" in prompt and "只写" in prompt
+            state["draft"] += 1
+            return {"chunks": ["他嘴唇抿成一条线，没说话。风又掠过外院，点粮单啪地响了一声。" * 40],
+                    "usage": U(5, 10)}
+        if "【资源目录（可挑选的内容）】" in prompt:
+            return SELECT_OK, U(1, 2)
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
+        if "你是 AI 腔侦察员" in prompt:
+            state["scan"] += 1
+            return (json.dumps({"issues": [{"quote": "嘴唇抿成一条线",
+                                            "reason": "微表情陈词"}]},
+                               ensure_ascii=False), U(3, 4))
+        if "【被点名的片段】" in prompt:                       # task.draft_deaify_edits
+            state["deaify_prompt"] = prompt
+            return json.dumps({"edits": []}, ensure_ascii=False), U(3, 4)
+        if "你是小说记忆整理员" in prompt:
+            return EXTRACT_OK, U(2, 3)
+        raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
+
+    llm, _ = make_llm(router)
+    write_chapters(store, [chapter(1, "章一", beats("拍一"))])
+    result = await run_tool(store, llm, Collector(), {"plot_id": "1-1"})
+    assert "成功 1 章" in result.text
+    assert state["scan"] == 1                       # 味检恰好一次
+    assert "嘴唇抿成一条线" in state["deaify_prompt"]  # 引文进了定点名单
+    assert "味检点名 1 处" in result.text
 
 
 async def test_truncated_beat_tail_repaired(store, make_llm):
@@ -1530,6 +1586,8 @@ async def test_truncated_beat_tail_repaired(store, make_llm):
             return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
 
     state = {"draft": 0}
