@@ -1513,6 +1513,36 @@ def _p45_router(state, *, first_beat_chars, rewrite_outputs):
     return router
 
 
+async def test_truncated_beat_tail_repaired(store, make_llm):
+    """P47-1：拍2 流式稿断在句中（撞 max_chars 就地截断形态）→ 落盘正文修齐到
+    末个句末标点，notes 如实注记；拍1 完整不受影响。"""
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream"):
+            assert "【任务】" in prompt and "只写" in prompt
+            state["draft"] += 1
+            if state["draft"] == 1:
+                return {"chunks": ["拍一完整。" * 200], "usage": U(5, 10)}
+            return {"chunks": ["拍二开了场。写到一半断在句中，他转身就"], "usage": U(5, 10)}
+        if "【资源目录（可挑选的内容）】" in prompt:
+            return SELECT_OK, U(1, 2)
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
+        if "你是小说记忆整理员" in prompt:
+            return EXTRACT_OK, U(2, 3)
+        raise AssertionError(f"路由不到任何模板锚点：{prompt[:80]}…")
+
+    state = {"draft": 0}
+    llm, _ = make_llm(router)
+    write_chapters(store, [chapter(1, "章一", beats("拍一", "拍二"))])
+    result = await run_tool(store, llm, Collector(), {"plot_id": "1-1"})
+    assert "成功 1 章" in result.text
+    doc = store.read_chapter(1)
+    assert doc.body.endswith("拍二开了场。")      # 拍二残句「他转身就」被修齐切除
+    assert "他转身就" not in doc.body
+    assert "流式截断残句已修齐" in result.text
+
+
 async def test_overlong_beat_rewritten_and_shortest_kept(store, make_llm):
     """拍1 首写 ≈2400 字（预算 1500，线 2250）→ 重写回 600 字 → 采用 600；
     draft_progress 含 phase="rewrite"；重写 prompt 带拍预算。"""

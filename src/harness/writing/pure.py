@@ -52,6 +52,7 @@ __all__ = [
     "normalize_edges",
     "normalize_issues",
     "splice_with_spans",
+    "trim_to_sentence_end",
 ]
 
 # 审核不通过时最多修正几轮（seed 130）。原取值 2，实测「修一轮反而修坏」的章没有
@@ -425,6 +426,23 @@ def ends_sentence(text: str) -> bool:
     """
     t = (text or "").rstrip().rstrip(_CLOSING_CHARS).rstrip()
     return bool(t) and t[-1] in _SENTENCE_END_CHARS
+
+
+def trim_to_sentence_end(text: str | None) -> str:
+    """P47-1 修齐：截到末个句末标点（连同其后紧跟的收尾引号/括号）为止。
+
+    拍级流式 ``stream_collected`` 撞 max_chars 就地截断可落在句中/词中
+    （本书 ch1/ch3/ch10/ch19 实测四章半句收尾）——残段确定性切除，
+    零 LLM、零风险。全文无一个句末标点（病态）→ 返回 ""，由调用方决定保留原样。
+    """
+    t = (text or "").rstrip()
+    for i in range(len(t) - 1, -1, -1):
+        if t[i] in _SENTENCE_END_CHARS:
+            j = i + 1
+            while j < len(t) and t[j] in _CLOSING_CHARS:
+                j += 1
+            return t[:j]
+    return ""
 
 
 # 写作链 7 个 LLM 调用的路由表（附录 B.4/B.7 钉死，seed 键名同 prompts.json）：

@@ -118,6 +118,7 @@ from harness.writing.pure import (
     normalize_edges,
     normalize_issues,
     splice_with_spans,
+    trim_to_sentence_end,
 )
 
 __all__ = ["register_writing_tools", "write_plot"]
@@ -168,6 +169,22 @@ def _target_of(meta: dict) -> int:
 def _tier_model(provider, tier: str) -> str:
     """WRITING_ROUTING 的 tier 属性名 → 模型名；tier 缺失回退 standard。"""
     return getattr(provider, tier, None) or provider.standard
+
+
+def _repair_stream_tail(txt: str, label: str, notes: list[str]) -> str:
+    """P47-1：流式就地截断残句修齐——结尾不完整则切到末个句末标点（零 LLM）。
+
+    拍级/单发/修正/去味的流式聚合撞 max_chars 就地截断可落在句中（本书
+    ch1/ch3/ch10/ch19 实测四章半句收尾）。病态输入（全文无一个句末标点，
+    trim 返回 ""）保留原样，交下游既有判据处理；已完整则原样返回（零注记）。
+    """
+    if not txt:
+        return txt
+    fixed = trim_to_sentence_end(txt)
+    if fixed and fixed != txt.rstrip():
+        notes.append(f"{label}流式截断残句已修齐（-{len(txt.rstrip()) - len(fixed)}字）")
+        return fixed
+    return txt
 
 
 def _safe_chapters(store: ProjectStore) -> list[ChapterDoc]:
@@ -530,6 +547,7 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
             if attempts >= BEAT_REWRITE_MAX and len(beat_text) > line:
                 notes.append(f"第{i}拍 重写{BEAT_REWRITE_MAX}次仍超线"
                              f"（首稿{first_len}字→最短{len(beat_text)}字），按最短稿继续")
+        beat_text = _repair_stream_tail(beat_text, f"第{i}拍", notes)   # P47-1
         start = len(text)
         text += beat_text
         spans.append([start, len(text)])
@@ -549,6 +567,7 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
             return False, reason, usage_all, "", ""
         if not text.strip():
             return False, "empty", usage_all, "", ""
+        text = _repair_stream_tail(text, "单发兜底稿", notes)            # P47-1
         spans = []
     body, spans = normalize_edges(text, spans)   # 首尾空白收口 + 区间平移（宁缺毋滥）
 
@@ -670,7 +689,10 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
             # 但章照置 done（P5 消费方数据源失真）。detect/落盘/重提取只在文本变了才重跑。
             text_changed = new_body != body
             if text_changed:
-                body = new_body
+                repaired = _repair_stream_tail(new_body, "修正稿", notes)  # P47-1
+                if repaired != new_body:
+                    new_spans = []       # 尾部切除后旧区间失真——作废（同 deaify 口径）
+                body = repaired
                 report = detect(body)
                 words = count_words(body)
                 meta["word_count"] = words
@@ -716,6 +738,8 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
             max_words=length_cap(target))   # N2：去味采纳不得把正文吹过章长硬顶
         if deaified:
             body = doc.body                    # M-7：deaify 原地改写——末行/返回值用新正文
+            body = _repair_stream_tail(body, "去味稿", notes)              # P47-1
+            doc.body = body
             words = count_words(body)          # 去味后字数（meta 与逐章行同口径刷新）
             meta["word_count"] = words
             store.write_chapter(doc)           # deaify 已就地作废 beat_spans

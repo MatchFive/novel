@@ -256,3 +256,24 @@ class TestP45BeatOverLine:
         assert pure.BEAT_OVER_SLACK == 300
         assert pure.BEAT_REWRITE_MAX == 3
         assert pure.LENGTH_COMPRESS_MAX == 3
+
+class TestTrimToSentenceEnd:
+    """P47-1：流式就地截断可落句中——修齐到末个句末标点（保留其后收尾引号）。"""
+
+    def test_mid_sentence_cut_trimmed(self):
+        assert pure.trim_to_sentence_end("他走了。她追出去，脚下一") == "他走了。"
+
+    def test_keeps_closing_quote_after_end(self):
+        assert pure.trim_to_sentence_end("他说：“走吧。”她伸手去抓缰") == "他说：“走吧。”"
+
+    def test_no_sentence_end_returns_empty(self):
+        assert pure.trim_to_sentence_end("半句话没有标点") == ""
+
+    def test_already_complete_unchanged(self):
+        s = "风停了。她点头。"
+        assert pure.trim_to_sentence_end(s) == s
+
+    def test_empty_and_none(self):
+        assert pure.trim_to_sentence_end("") == ""
+        assert pure.trim_to_sentence_end(None) == ""
+
