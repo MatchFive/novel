@@ -120,6 +120,21 @@ async def _run(llm, tmp_path, store, mem, *, kind="global", chapters=None,
 
 # ------------------------------------------------------------------ 落 issues
 
+async def test_check_max_tokens_floor_scales_with_input(tmp_path):
+    """思考型模型适配（P46）：验收链三件套（auto_plot_check/auto_global_check/
+    auto_editor_review 均 pro/4096）与记忆提取同款思考饿死（2026-12-01 生产实锤：
+    ch3-20 run 收尾 global_check 连续「无产出」→ noop_streak 暂停）——调用点取
+    max(路由值, resolve_max_tokens(prompt))，de8d537 同口径。"""
+    from harness.llm.policy import resolve_max_tokens
+
+    _info, store, mem = _setup(tmp_path)
+    _chapter(store, 1, body=BODY1)
+    llm = FakeLLM([_Resp(_payload(verdict="pass", issues=[]))])
+    await _run(llm, tmp_path, store, mem, kind="plot")
+    call = llm.calls[0]
+    assert call["max_tokens"] == max(4096, resolve_max_tokens(len(call["prompt"])))
+
+
 async def test_check_lands_issues_with_quote(tmp_path):
     """意见落 issues：source="check"、quote 逐字、chapter 透传、title 前 40 字、detail 同 P5 口径。"""
     info, store, mem = _setup(tmp_path)

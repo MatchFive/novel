@@ -202,6 +202,12 @@ async def run_check(*, store, mem, llm, prompts, settings, kind: str,
 
     prompt = prompts.render(prompt_key, **vars_)
     tier, temperature, max_tokens = WRITING_ROUTING[prompt_key]
+    # 思考型模型适配（P46）：MiniMax-M3.1 系自适应思考不可关、与正文同吃
+    # max_tokens——pro/4096 固定额度必被思考烧光（2026-12-01 生产实锤：
+    # global_check 连续「无产出」→ noop_streak 暂停）。取路由值与
+    # resolve_max_tokens(prompt) 较大者，de8d537（记忆提取）同口径。
+    from harness.llm.policy import resolve_max_tokens
+    max_tokens = max(max_tokens, resolve_max_tokens(len(prompt)))
     provider = llm.provider
     model = getattr(provider, tier, None) or provider.standard
 
