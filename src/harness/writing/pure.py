@@ -18,6 +18,7 @@ __all__ = [
     "BEAT_REWRITE_MAX",
     "BUDGET_CHARS",
     "DEAIFY_ROUNDS",
+    "DEAIFY_SCORE_EPS",
     "EDIT_LEN_FACTOR",
     "EDIT_LEN_PAD",
     "FULL_REWRITE_TYPES",
@@ -73,6 +74,9 @@ REPORT_ONLY_TYPES = frozenset({"ai_flavor", "length"})
 FULL_REWRITE_TYPES = frozenset({"outline", "length_over"})
 # 去味最多改写轮数（每轮复检、择优不劣化）（seed 144）。
 DEAIFY_ROUNDS = 2
+#: 定点去味择优容差（P47-2 生产实锤 ch11）：味检/审核引文的语义修复 detect 看不见，
+#: 改写引入的确定性微噪声（长章一处小命中 ≤0.2/千字）不应整轮回滚；词表级回潮远超此阈。
+DEAIFY_SCORE_EPS = 0.2
 
 # 逐拍字数下限：单拍至少给这么多（防「拍很多、每拍被摊成几十字」把模型逼成概述）（seed 153）。
 BEAT_MIN_WORDS = 300

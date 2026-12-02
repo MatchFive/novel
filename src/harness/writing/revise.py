@@ -46,6 +46,7 @@ from harness.writing.flavor import (
 )
 from harness.writing.pure import (
     DEAIFY_ROUNDS,
+    DEAIFY_SCORE_EPS,
     EDIT_LEN_FACTOR,
     EDIT_LEN_PAD,
     FULL_REWRITE_TYPES,
@@ -576,7 +577,7 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
                      round_no + 1, count_words(spliced), max_words)
             break
         after = detect(spliced)
-        if after.score > best_score:
+        if after.score > best_score + DEAIFY_SCORE_EPS:   # 容差：语义修复的确定性微噪声不团灭
             log.info("定点去味第 %d 轮分数变差（%.1f → %.1f），保留上一版",
                      round_no + 1, best_score, after.score)
             break

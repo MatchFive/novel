@@ -371,6 +371,39 @@ async def test_deaify_max_tokens_floor_scales_with_input(store, make_llm):
     assert mt == max(8192, resolve_max_tokens(plen)) and mt > 8192
 
 
+async def test_deaify_scan_quote_edit_tolerates_tiny_score_noise(store, make_llm):
+    """P47-2 生产实锤（ch11）：味检/审核引文的语义修复 detect 看不见，改写引入的
+    确定性微噪声（长章一处小命中 ≤0.2/千字）不应触发择优整轮回滚——否则定点
+    名单越大越容易被 0.1 级抖动团灭。真回潮（词表级）远超此容差照拒。"""
+    body = FILLER * 20 + QUOTE                    # ~10000 字：一处权重 1 命中 ≈ +0.1/千字
+    rep = detect(body)
+    assert not rep.serious                        # 只靠外部引文信号触发
+    calls_n = {"n": 0}
+
+    def router(req_body):
+        prompt = req_body["messages"][-1]["content"]
+        if req_body.get("stream"):
+            raise AssertionError("不 serious 且定点已落地，不应走整章兜底")
+        if "【被点名的片段】" in prompt:
+            calls_n["n"] += 1
+            if calls_n["n"] == 1:
+                edits = [{"index": 1, "replacement": "他的眼眶红了。那么亮，那么刺眼。"}]
+            else:                                   # 第 2 轮：新命中无可改 → 零编辑收工
+                edits = []
+            return json.dumps({"edits": edits}, ensure_ascii=False)
+        raise AssertionError(f"路由不到：{prompt[:60]}…")
+
+    llm, _ = make_llm(router)
+    doc = doc_of(body)
+    changed = await revise.deaify_if_needed(
+        store=store, llm=llm, prompts=PromptLoader(home_dir=store.root),
+        emit=lambda k, p: None, doc=doc, report=rep, flavor_quotes=[QUOTE])
+    assert changed is True
+    assert QUOTE not in doc.body                    # 语义修复落地
+    assert "他的眼眶红了。" in doc.body
+    assert detect(doc.body).score - rep.score <= 0.2   # 微噪声在容差内
+
+
 async def test_deaify_whole_fallback_and_worse_score_rejected(store, make_llm):
     """定点零落地（edits 全被丢弃）→ 整章兜底；兜底稿分数反升 → 拒绝，doc.body 不动。"""
     worse = "不是结束，而是开始。" * 30               # 30 处否定对偶，分数远超原文
