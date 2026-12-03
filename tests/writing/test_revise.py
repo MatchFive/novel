@@ -303,6 +303,28 @@ async def test_length_over_compression_rejects_truncated_draft(store, make_llm):
     assert sum(1 for b in calls if b.get("stream")) == 1
 
 
+def test_splice_edits_normalizes_boundary_punct():
+    """P47-3 生产实锤（批修 ch2/5/15/16 + ch21 共 5 处）：改写尾带句末点而原引文
+    截在句中——拼接后留下「。，」「。：」「。；」双标点残迹。拼接时归一：
+    原文是续接符（，；：、）→ 去改写尾句点（原句未断）；原文也是句末点 → 吞掉原文那个。"""
+    q = "费根走近，脸色沉下来"
+    text = q + "：“这是旧例周转，不算亏空。”"
+    out = revise._splice_edits(text, [(0, len(q), "费根走近，眉头皱了起来。")])
+    assert out == "费根走近，眉头皱了起来：“这是旧例周转，不算亏空。”"   # 。：→ ：
+    q2 = "随即又将它摊在膝头上"
+    text2 = "没应声，" + q2 + "，往日光那头挪了挪。"
+    out2 = revise._splice_edits(text2, [(4, 4 + len(q2), "随即又把抄记摊回膝头。")])
+    assert out2 == "没应声，随即又把抄记摊回膝头，往日光那头挪了挪。"     # 。，→ ，
+    q3 = "他停住"
+    text3 = q3 + "。院中无人出声。"
+    out3 = revise._splice_edits(text3, [(0, len(q3), "他停在原地。")])
+    assert out3 == "他停在原地。院中无人出声。"                            # 。。→ 。
+    q4 = "他转身"
+    text4 = q4 + "就走。"
+    out4 = revise._splice_edits(text4, [(0, len(q4), "他转身离开")])
+    assert out4 == "他转身离开就走。"                                      # 改写无尾点：原样拼接
+
+
 # ---------------------------------------------------------------- deaify 两阶段
 
 async def test_deaify_targeted_drops_overlong_and_keeps_better(store, make_llm):

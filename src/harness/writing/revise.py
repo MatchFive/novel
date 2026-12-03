@@ -177,12 +177,21 @@ def _splice_edits(text: str, edits: list[tuple[int, int, str]]) -> str:
     """从后往前就地替换若干 edit（前面偏移不失效）；重叠/越界的 edit 跳过（seed 218-240 判据）。
 
     与已替换区间重叠的跳过——套路/引文会互相嵌套；一条都没换成时原样返回。
+    拼接边界标点归一（P47-3，批修 5 处「。，」「。：」实锤）：改写尾带句末点而原文
+    截在句中时会拼出双标点——原文是续接符（，；：、）则去改写尾句点（原句未断），
+    原文也是句末点则吞掉原文那个。
     """
     out = text
     last_start = len(out) + 1
     for start, end, repl in sorted(edits, key=lambda e: e[0], reverse=True):
         if not (0 <= start < end <= len(out)) or end > last_start:
             continue
+        nxt = out[end] if end < len(out) else ""
+        if repl and repl[-1] in "。！？!?":
+            if nxt and nxt in "，；：、":            # nxt=""（章尾）不是续接符——空串 in 任何串为 True
+                repl = repl[:-1]
+            elif nxt and nxt in "。！？!?" and end + 1 <= last_start:
+                end += 1
         out = out[:start] + repl + out[end:]
         last_start = start
     return out
