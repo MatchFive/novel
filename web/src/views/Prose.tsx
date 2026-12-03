@@ -49,6 +49,9 @@ export function Prose() {
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // 一键复制全章（P48：小说网站更新场景）：标题行 + 空行 + 正文进剪贴板，
+  // 按钮短暂翻「已复制 ✓」作反馈；clipboard API 不可用时回落 textarea 选区法。
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 重试计数：错误态「重试」按钮 +1，驱动两个加载 effect 重跑（Task 20 错误态）。
   const [reloadTick, setReloadTick] = useState(0);
@@ -90,6 +93,7 @@ export function Prose() {
     setDetail(null);
     setEditing(false);   // draft 属于当前章：换章即退出编辑态（不保存）
     setSaveError(null);
+    setCopied(false);    // 复制反馈同属当前章
     apiGet<ChapterDetail>(
       `/api/project/${encodeURIComponent(projectId)}/chapters/${selected}`,
     )
@@ -121,6 +125,27 @@ export function Prose() {
     if (saving) return;
     setEditing(false);
     setSaveError(null);
+  }
+
+  async function copyChapter() {
+    if (!detail) return;
+    const title = String(detail.meta.title ?? "（无标题）");
+    const text = `第${detail.seq}章 ${title}\n\n${detail.body}`;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // 回落：非安全上下文/旧浏览器——临时 textarea + execCommand。
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
   }
 
   async function save() {
@@ -199,7 +224,12 @@ export function Prose() {
             )}
             <div className="reading-toolbar">
               {!editing && (
-                <button className="btn-ghost" onClick={enterEdit}>⌨ 编辑</button>
+                <>
+                  <button className="btn-ghost" onClick={() => void copyChapter()}>
+                    {copied ? "已复制 ✓" : "📋 复制全章"}
+                  </button>
+                  <button className="btn-ghost" onClick={enterEdit}>⌨ 编辑</button>
+                </>
               )}
             </div>
             <h2 className="reading-title">
