@@ -119,15 +119,16 @@ def _plots_payload(title="甲·开端"):
 
 
 def test_master_plan_tool_usage_counted_budget_exceeded_on_combined_total(store):
-    """单看决策 usage（1.2M）不破 2M 预算；决策+工具合计（2.4M）超线——
+    """单看决策 usage（略超预算线一半）不破线；决策+工具合计（两份）超线——
     step 末预算检查按合计口径触发 budget_exceeded，工具真实执行过（情节已落库）。"""
     plan = {"tool_calls": [{"name": "master_plan", "arguments": json.dumps({"vol": 1})}]}
-    usage = CompletionUsage(prompt_tokens=4_800_000, completion_tokens=0)
+    per_call = BUDGET_MAX_TOKENS // 2 + 500_000      # 单次不破线、两次合计破线
+    usage = CompletionUsage(prompt_tokens=per_call, completion_tokens=0)
     loop, llm, events, state = make_loop(store, [plan, _plots_payload()], usage=usage)
     result = asyncio.run(loop.run())
     assert result.status == "paused"
     assert len(llm.calls) == 2                    # 决策 + master_plan 内部一轮（无重试）
-    assert state.stats["token_used"] == 9_600_000
+    assert state.stats["token_used"] == 2 * per_call
     assert state.stats["token_used"] > BUDGET_MAX_TOKENS
     kinds = _kinds(events)
     assert "budget_exceeded" in kinds
