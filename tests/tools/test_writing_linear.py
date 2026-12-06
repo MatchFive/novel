@@ -83,7 +83,7 @@ async def test_done_predecessors_do_not_trip_lock(store, make_llm):
         chapter(2, "题二", beats("二之起", "二之承")),
     ])
     llm, _ = make_llm(default_router)
-    r1 = await run_tool(store, llm, Collector(), {"plot_id": "1-1", "seq_to": 1})
+    await run_tool(store, llm, Collector(), {"plot_id": "1-1", "seq_to": 1})
     assert store.read_chapter(1).meta["status"] == "done"
     r2 = await run_tool(store, llm, Collector(), {"plot_id": "1-1"})
     assert not r2.text.startswith("NOPROGRESS")
