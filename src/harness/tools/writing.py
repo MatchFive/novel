@@ -787,7 +787,7 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
 
     # ---------------- ⑥.5 P45 超顶审批门：压缩/去味后仍超顶 → 问用户，不再整章回滚 ----------------
     # 出口只有三个：接受落盘（ui=None 自动接受 + 显著注记）/ 跳过本章（回 planned，
-    # 草稿留盘，run 继续下一章）/ 终止 run。回滚路径已删除（P41 的 return False
+    # 草稿留盘，P50-C：本批停写）/ 终止 run。回滚路径已删除（P41 的 return False
     # "over_length" 语义废弃）——整章重来的代价（实测 5 次尝试/3 小时）远大于带注记落盘。
     if words > length_cap(target):
         cap = length_cap(target)
@@ -797,7 +797,7 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
                          "——无交互上下文自动接受")
         else:
             options = ["接受现状落盘（标 done，显著标注超顶）",
-                       "跳过本章（回 planned，草稿留盘，run 继续下一章）",
+                       "跳过本章（回 planned，草稿留盘，本批停写）",
                        "终止本次写作 run"]
             question = (f"第{seq}章《{title}》压缩 {LENGTH_COMPRESS_MAX} 轮后仍超硬顶："
                         f"{words} 字 > 硬顶 {cap} 字（目标约 {target}）。如何处理？")
@@ -960,6 +960,23 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
             text = f"{note}——与待写章无交集\n{text}"
         return ToolResult(text=text, usage=None)
 
+    # **P50 线性锁**（用户定死：章节创作必须按全书顺序，跳章/回补在工具层不可能）：
+    # 待写集首章必须是全书最小未 done 章——否则 NOPROGRESS 报「先写第N章」。
+    # （马拉松实测缺陷：agent 误调 write_plot(2-2) 无界写 ch37+ 跳过 ch34-36，
+    # 工具层零拦截，回补撕断连续性、prev_tail/digest 记忆跟着错位。）
+    # 改写已 done 章走别的路径（章不在本集），天然豁免。
+    first_pending = min(
+        (c for c in _safe_chapters(store) if c.meta.get("status") != "done"),
+        key=lambda c: c.seq, default=None)
+    if first_pending is not None and chapters[0].seq != first_pending.seq:
+        text = (f"NOPROGRESS: write_plot 未执行——章节必须按顺序写作："
+                f"请先写第{first_pending.seq}章"
+                f"（情节 {first_pending.meta.get('plot_id') or '?'}），"
+                f"再写第{chapters[0].seq}章。")
+        if note:  # 夹取说明不得丢（M-5 同款）
+            text = f"{note}\n{text}"
+        return ToolResult(text=text, usage=None)
+
     # **章粒度范围闸**（P27/A1）：brief 的章区间（**全书全局章号**，章文件
     # chapters/{seq:04d}-*.md 扁平命名 → 无需章→卷映射）→ 待写章集按 seq 过滤：
     # 范围外的章**逐章跳过**（skip 行，同写作闸口径）；全越界 → NOPROGRESS
@@ -985,7 +1002,8 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
     # **写作闸**（spec §4.7 / X3）：本情节待写章里用到「无卡主要角色」的章 → 按章硬拦。
     # 判定唯一源 = harness.characters（Task 3：分层/阈值/集合名词/alias 口径全在那里）；
     # 本工具不得再实现一套。闸 = 纯文件读（量小，不上 to_thread）；被拦章零 LLM、零写盘。
-    # 部分被拦不整步拒绝（写其余章 + 逐章 skip 行）；全拦 → NOPROGRESS（loop noop 语义
+    # 部分被拦**截断停批**（P50-B：写拦点之前的章 + 逐章 skip 行，拦点后不写）；
+    # 批首即拦 → NOPROGRESS（loop noop 语义
     # 同 P12 范围闸：0 条落库不得判 ok，也不能判 failed——那会被按工具分桶冷却连累合法情节）。
     gate_lines: list[str] = []
     blocked_n = 0
@@ -1011,7 +1029,11 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
                 names = blocked[doc.seq]
                 gate_lines.append(
                     f"第{doc.seq}章：待卡（{'、'.join(names)} 无角色卡）——去角色视图建卡")
-            chapters = [c for c in chapters if c.seq not in blocked]
+            # **P50-B 截断停批**：只写拦点之前的章，拦点之后一章都不写——覆盖
+            # P3「部分被拦跳章续写」语义（跳章在正文线上撕出缺口，回补破坏连续性
+            # 与记忆衔接）。批首即拦 → chapters 空 → 下方 NOPROGRESS。
+            first_blocked_seq = min(c.seq for c in blocked_docs)
+            chapters = [c for c in chapters if c.seq < first_blocked_seq]
             if not chapters:
                 first = blocked_docs[0]
                 detail = " ".join(
@@ -1046,9 +1068,10 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
     for doc in chapters:
         beats = _beats_of(doc.meta)
         if not beats:
+            # P50-E：无细纲 = 规划缺口——停批，不越过缺口续写（跳章撕断正文线）。
             skipped += 1
-            lines.append(f"第{doc.seq}章：无细纲，跳过")
-            continue
+            lines.append(f"第{doc.seq}章：无细纲，跳过——本批停写（线性锁：不越过缺口续写）")
+            break
         prevs = [bodies[s] for s in bodies if s < doc.seq and bodies[s].strip()]
         prev_tail = prevs[-1][-TAIL_PREV_CHAPTER:] if prevs else ""
         target = _target_of(doc.meta)
@@ -1062,10 +1085,11 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
         total_usage = usage_add(total_usage, usage)
         if not ok:
             if reason == "gate_skip":
-                # P45 超顶门「跳过本章」：非失败语义——章回 planned、run 继续下一章
+                # P45 超顶门「跳过本章」：非失败语义——章回 planned、草稿留盘。
+                # P50-C：本批停写（不再 continue 续写下一章）——跳章撕断正文线。
                 gate_skipped += 1   # 独立计数：不得混进「无细纲」跳过（终审 Important）
-                lines.append(f"第{doc.seq}章：超顶未决，已跳过（回 planned，草稿留盘）")
-                continue
+                lines.append(f"第{doc.seq}章：超顶未决，已跳过（回 planned，草稿留盘，本批停写）")
+                break
             if reason == "gate_abort":
                 lines.append(f"第{doc.seq}章：用户终止写作（超顶未决）")
                 break
@@ -1097,6 +1121,15 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
                 ([f"跳过 {gate_skipped} 章超顶未决"] if gate_skipped else [])
         head = (f"write_plot 失败（无产出）：情节「{plot_title}」({ref}) "
                 f"未成功写出任何章节" + (f"（{'；'.join(parts)}）" if parts else ""))
+    # P50-D：头行如实报本情节剩余未写章——「成功 N 章」不得让 agent 误以为情节已写尽
+    # （马拉松缺陷：write_plot(2-1) 成功 3 章的头行让 agent 误以为 2-1 已完）。
+    remaining = sorted(
+        (c for c in _safe_chapters(store)
+         if str(c.meta.get("plot_id") or "") == ref and c.meta.get("status") != "done"),
+        key=lambda c: c.seq)
+    if remaining:
+        seqs = "、".join(f"第{c.seq}章" for c in remaining)
+        head += f"；本情节尚余 {len(remaining)} 章未写（{seqs}）"
     return ToolResult(text="\n".join(([note] if note else []) + [head] + lines),
                       usage=total_usage)
 

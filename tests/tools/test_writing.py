@@ -572,6 +572,7 @@ async def test_mid_chapter_stream_failure_stops_cleanly(store, make_llm):
 
 
 async def test_no_beats_chapter_skipped_and_noted(store, make_llm):
+    """P50-E：无细纲章截断停批——后续章不再越过缺口续写（跳章会撕断正文线）。"""
     write_chapters(store, [
         chapter(1, "题一", beats("一之起")),
         chapter(2, "题二", []),
@@ -583,11 +584,12 @@ async def test_no_beats_chapter_skipped_and_noted(store, make_llm):
     assert "第2章：无细纲，跳过" in result.text
     assert "跳过 1 章" in result.text
     assert store.read_chapter(1).meta["status"] == "done"
-    assert store.read_chapter(3).meta["status"] == "done"
+    three = store.read_chapter(3)                          # P50：停批——第3章不再续写
+    assert three.meta["status"] == "planned" and three.body == ""
     two = store.read_chapter(2)                            # 跳过的章原样保留
     assert two.meta["status"] == "planned" and two.body == ""
     n_stream = sum(1 for b in calls if b.get("stream"))
-    assert n_stream == 2                                   # 只写了两章的正文
+    assert n_stream == 1                                   # 只写了第1章正文
 
 
 async def test_seq_range_clamp_reported(store, make_llm):
@@ -1721,25 +1723,25 @@ async def test_gate_accept_marks_done_with_note(store, make_llm, monkeypatch):
     assert "接受落盘（用户确认）" in result.text
     assert "仍超硬顶" in captured["questions"][0]
     assert captured["options"] == ["接受现状落盘（标 done，显著标注超顶）",
-                                   "跳过本章（回 planned，草稿留盘，run 继续下一章）",
+                                   "跳过本章（回 planned，草稿留盘，本批停写）",
                                    "终止本次写作 run"]
 
 
-async def test_gate_skip_keeps_planned_and_continues(store, make_llm, monkeypatch):
-    """门选「跳过本章」→ 该章回 planned、草稿留盘；run **继续**写下一章（不 break）。"""
+async def test_gate_skip_stops_batch(store, make_llm, monkeypatch):
+    """门选「跳过本章」→ 该章回 planned、草稿留盘；P50-C：本批停写（不再续写下一章）。"""
     write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承")),
                            chapter(2, "题二", beats("二之起", "二之承"))])
     state = _over_cap_state()
     llm, _ = make_llm(_over_cap_router(state, rewrites=[_txt(2600)]))
-    captured = _gate_ui(monkeypatch, [[1], [0]])            # 第1章跳过、第2章接受
+    captured = _gate_ui(monkeypatch, [[1]])                 # 第1章跳过
     collector = Collector()
     result = await run_tool(store, llm, collector, {"plot_id": "1-1"}, ui=object())
     doc1, doc2 = store.read_chapter(1), store.read_chapter(2)
     assert doc1.meta["status"] == "planned"                 # 回 planned
     assert doc1.body.strip()                                # 草稿留盘
-    assert doc2.meta["status"] == "done"                    # 第2章照常写完
-    assert len(captured["questions"]) == 2
-    assert "成功 1 章" in result.text
+    assert doc2.meta["status"] == "planned" and doc2.body == ""   # P50：停批，第2章不动
+    assert len(captured["questions"]) == 1
+    assert "超顶未决" in result.text.splitlines()[0]
 
 
 async def test_gate_cancel_aborts_run(store, make_llm, monkeypatch):
