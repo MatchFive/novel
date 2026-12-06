@@ -54,6 +54,7 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 
 from harness.config import Settings
 from harness.llm.client import CompletionUsage, OpenAICompatClient
@@ -872,9 +873,30 @@ async def _confirm_out_of_range(ui, vol: int, lo_vol: int, hi_vol: int,
     return 0 in choice.indices
 
 
+def _backup_done_chapter(store: ProjectStore, doc: ChapterDoc) -> str | None:
+    """P51-1 重写前备份原稿：章文件原文复制到 .harness/rewrite_backup/ch{seq:04d}-{ts}.md。
+
+    返回备份文件名（供观测注记）；任何失败不阻断重写（返回 None）。"""
+    try:
+        files = store._chapter_files(doc.seq)
+        if not files:
+            return None
+        bdir = Path(store.root) / ".harness" / "rewrite_backup"
+        bdir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        name = f"ch{doc.seq:04d}-{ts}.md"
+        (bdir / name).write_text(files[0].read_text(encoding="utf-8"), encoding="utf-8")
+        return name
+    except OSError:
+        return None
+
+
 async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: PromptLoader,
                      settings: Settings, emit: EmitFn, args: dict, ui=None) -> ToolResult:
     """逐章串行写作（幂等：status=done 的章不重演）：见模块 docstring。失败观测不 raise。
+
+    ``args.rewrite=true``（P51-1）：章集改取 status=done 的章——已 done 章正文返修
+    通道；重写前原稿备份 .harness/rewrite_backup/，P50 线性锁豁免。
 
     ``ui``（P25/A2）：写作范围闸的**人确认门**——范围外时征求「放行这一次 / 维持
     拦截」；``ui=None``（非交互上下文）不征求、直接维持拦截（P12 原行为）。
@@ -933,10 +955,16 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
     # 用 ``for_writing=True``：不含「只规划前 N 卷」（那是规划链的范围，对写作是噪音）。
     intent_block = scope.block(for_writing=True)
 
-    # ---------------- 章集：plot_id 匹配且 status != done；seq 范围取交集 + 越界夹取 ----------------
+    # ---------------- 章集：plot_id 匹配；默认取 status != done（幂等不重演），
+    # **P51-1 rewrite 模式**（args.rewrite=true）取 status == done——已 done 章的正文
+    # 返修通道（此前工具层零通道：本工具拒写 done、edit_by_command 拒绝 chapters，
+    # global_check 落的 issues 修不动，返修环只能空转 finish）。
+    # seq 范围取交集 + 越界夹取（两模式同口径） ----------------
+    rewrite = bool(args.get("rewrite"))
     chapters = [c for c in _safe_chapters(store)
                 if str(c.meta.get("plot_id") or "") == ref
-                and c.meta.get("status") != "done"]
+                and (c.meta.get("status") == "done" if rewrite
+                     else c.meta.get("status") != "done")]
     chapters.sort(key=lambda c: c.seq)
     note = ""
     if chapters:
@@ -950,12 +978,17 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
                 or (seq_to is not None and not lo <= seq_to <= hi)):
             req = f"seq {seq_from if seq_from is not None else ''}~" \
                   f"{seq_to if seq_to is not None else ''}"
+            pool = "已 done 章" if rewrite else "待写章"
             note = (f"写作范围 {req} 越界，已夹取为 {eff_from}~{eff_to}"
-                    f"（本情节待写章 {lo}~{hi}）")
+                    f"（本情节{pool} {lo}~{hi}）")
         chapters = [c for c in chapters if eff_from <= c.seq <= eff_to]
     if not chapters:
-        text = (f"write_plot 失败（无产出）：情节 {ref} 没有待写章节"
-                f"（章节不存在或已全部 status=done）")
+        if rewrite:
+            text = (f"write_plot 失败（无产出）：情节 {ref} 没有可重写的章节"
+                    f"（范围内无 status=done 的章）")
+        else:
+            text = (f"write_plot 失败（无产出）：情节 {ref} 没有待写章节"
+                    f"（章节不存在或已全部 status=done）")
         if note:  # 交集为空时夹取说明不得丢：拼进失败行如实上报（M-5）
             text = f"{note}——与待写章无交集\n{text}"
         return ToolResult(text=text, usage=None)
@@ -964,18 +997,19 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
     # 待写集首章必须是全书最小未 done 章——否则 NOPROGRESS 报「先写第N章」。
     # （马拉松实测缺陷：agent 误调 write_plot(2-2) 无界写 ch37+ 跳过 ch34-36，
     # 工具层零拦截，回补撕断连续性、prev_tail/digest 记忆跟着错位。）
-    # 改写已 done 章走别的路径（章不在本集），天然豁免。
-    first_pending = min(
-        (c for c in _safe_chapters(store) if c.meta.get("status") != "done"),
-        key=lambda c: c.seq, default=None)
-    if first_pending is not None and chapters[0].seq != first_pending.seq:
-        text = (f"NOPROGRESS: write_plot 未执行——章节必须按顺序写作："
-                f"请先写第{first_pending.seq}章"
-                f"（情节 {first_pending.meta.get('plot_id') or '?'}），"
-                f"再写第{chapters[0].seq}章。")
-        if note:  # 夹取说明不得丢（M-5 同款）
-            text = f"{note}\n{text}"
-        return ToolResult(text=text, usage=None)
+    # **rewrite 模式豁免**（P51-1）：重写已 done 章不撕缺口——其余章正文都在。
+    if not rewrite:
+        first_pending = min(
+            (c for c in _safe_chapters(store) if c.meta.get("status") != "done"),
+            key=lambda c: c.seq, default=None)
+        if first_pending is not None and chapters[0].seq != first_pending.seq:
+            text = (f"NOPROGRESS: write_plot 未执行——章节必须按顺序写作："
+                    f"请先写第{first_pending.seq}章"
+                    f"（情节 {first_pending.meta.get('plot_id') or '?'}），"
+                    f"再写第{chapters[0].seq}章。")
+            if note:  # 夹取说明不得丢（M-5 同款）
+                text = f"{note}\n{text}"
+            return ToolResult(text=text, usage=None)
 
     # **章粒度范围闸**（P27/A1）：brief 的章区间（**全书全局章号**，章文件
     # chapters/{seq:04d}-*.md 扁平命名 → 无需章→卷映射）→ 待写章集按 seq 过滤：
@@ -1075,6 +1109,10 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
         prevs = [bodies[s] for s in bodies if s < doc.seq and bodies[s].strip()]
         prev_tail = prevs[-1][-TAIL_PREV_CHAPTER:] if prevs else ""
         target = _target_of(doc.meta)
+        if rewrite:
+            backup = _backup_done_chapter(store, doc)   # P51-1：原稿备份（失败不阻断）
+            if backup:
+                lines.append(f"第{doc.seq}章：原稿已备份 .harness/rewrite_backup/{backup}")
         emit("chapter_start", {"seq": doc.seq,
                                "title": str(doc.meta.get("title") or ""),
                                "target_words": target})
@@ -1111,7 +1149,8 @@ async def write_plot(store: ProjectStore, llm: OpenAICompatClient, prompts: Prom
                 lines.append(f"卷级前情提要维护失败（情节 {ref}）"
                              "——digest 未更新（不阻断）")
 
-    head = (f"write_plot：情节「{plot_title}」({ref}) 写作完成——成功 {done} 章"
+    head = (f"write_plot：情节「{plot_title}」({ref}) "
+            f"{'重写' if rewrite else '写作'}完成——成功 {done} 章"
             + (f" / 失败 {failed} 章" if failed else "")
             + (f" / 拦下 {blocked_n} 章（角色待卡）" if blocked_n else "")
             + (f" / 跳过 {skipped} 章（无细纲）" if skipped else "")

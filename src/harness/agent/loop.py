@@ -113,8 +113,9 @@ _FALLBACK_SIG = {
                      "骨架/标题/正文不动）",
     "edit_by_command": "edit_by_command(args: {instruction}) -> 轻量修改 world.md/角色卡/卷骨架/情节"
                        "（diff 确认门后写盘；**不含章节标题与正文**——正文用 write_plot）",
-    "write_plot": "write_plot(args: {plot_id, seq_from?, seq_to?}) -> 逐章写章节正文"
+    "write_plot": "write_plot(args: {plot_id, seq_from?, seq_to?, rewrite?}) -> 逐章写章节正文"
                   "（写完的章 status=done；逐拍流式+审核+修正+去味；跳过已完成章，失败停在该章；"
+                  "rewrite=true 重写已 done 章——正文返修通道，原稿自动备份；"
                   "申请写范围外的卷时会先征求用户放行）",
     "extract_memory": "extract_memory(args: {chapter_id}) -> 对指定章重做记忆提取"
                       "（正文被人工改过后用；幂等先清后建）",
