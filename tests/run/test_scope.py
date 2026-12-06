@@ -186,6 +186,20 @@ def test_parse_chapter_range_closed_interval():
     assert parse_chapter_range("从第2章写到第10章") == (2, 10)
 
 
+def test_parse_chapter_range_dash_ranges():
+    """P51-3：「第N—M章」破折号/连字符/波浪/至到区间是中文最自然的章区间写法——
+    两端点入列取闭区间。（返修 run 实锤：「仅重写第28—30章、第36—40章、第47章及
+    第49—50章」曾被解析成 (47,47)，write_plot 章闸据此把 ch28 判范围外 NOPROGRESS。）"""
+    from harness.run.scope import parse_chapter_range
+
+    assert parse_chapter_range("重写第28—30章") == (28, 30)
+    assert parse_chapter_range("重写第28-30章") == (28, 30)
+    assert parse_chapter_range("重写第28~30章") == (28, 30)
+    assert parse_chapter_range("重写第28至30章") == (28, 30)
+    assert parse_chapter_range("重写第28章到第30章") == (28, 30)   # 旧已支持：两个单提及
+    assert parse_chapter_range("仅重写第28—30章、第36—40章、第47章及第49—50章，共11章") == (28, 50)
+
+
 def test_parse_chapter_range_cumulative():
     """P28：「写到/写至第 N 章」→ **累计 [1,N]**；「只写第 N 章」保持单点。"""
     from harness.run.scope import parse_chapter_range

@@ -29,6 +29,12 @@ _CN_TEN = {"十": 10, "十一": 11, "十二": 12, "十三": 13, "十四": 14, "�
 _VOL_RE = re.compile(r"第\s*([0-9]+|[零一二三四五六七八九十]+)\s*卷")
 #: 「第N章」——**章粒度跨卷歧义**（第 2 章属于哪一卷取决于当前卷）→ 命中即不限制
 _CHAP_RE = re.compile(r"第\s*([0-9]+|[零一二三四五六七八九十]+)\s*章")
+#: 「第N—M章」连写区间（P51-3）：破折号/连字符/波浪/至到——中文最自然的章区间写法。
+#: 单提及正则吃不到这种形态（数字后不是「章」），两端点须显式入列；
+#: 缺了它「仅重写第28—30章、第47章」会被解析成单点 (47,47)（返修 run 实锤）。
+_CHAP_RANGE_RE = re.compile(
+    r"第\s*([0-9]+|[零一二三四五六七八九十]+)\s*[—–\-~～至到]+\s*"
+    r"([0-9]+|[零一二三四五六七八九十]+)\s*章")
 
 #: **否定/排除**词（2026-11-17 独立复审 R3）：「不写第一卷」「除了第一卷都写」——
 #: 语义是**排除**某个卷，绝不能当成闭区间（曾被判成 (1,1) = 只许写第 1 卷，**正好反了**）。
@@ -152,6 +158,11 @@ def parse_chapter_range(text: str) -> tuple[int, int] | None:
     if any(word in raw for word in _OPEN_END_WORDS):
         return None
     chaps: list[int] = []
+    for m in _CHAP_RANGE_RE.finditer(raw):       # P51-3：「第N—M章」两端点先入列
+        for g in (m.group(1), m.group(2)):
+            n = _cn_number(g)
+            if n is not None and n > 0:
+                chaps.append(n)
     for m in _CHAP_RE.finditer(raw):
         n = _cn_number(m.group(1))
         if n is not None and n > 0:
