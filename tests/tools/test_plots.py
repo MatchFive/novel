@@ -383,3 +383,26 @@ async def test_master_plan_non_llm_error_skips_only_that_volume(store, make_llm,
     result = await run_tool(store, llm, collector)
     assert [p["title"] for p in store.read_plots(1)] == ["开端"]   # 好卷照常落库
     assert "第2卷：未成功" in result.text
+
+
+
+async def test_golden_three_only_vol1(store, make_llm):
+    """P53 R3 卷门：plot-golden-three 仅第 1 卷入池（extra），第 2 卷 prompt 不含。"""
+    skill_dir = store.root / '.harness' / 'skills' / 'plot-golden-three'
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: plot-golden-three\ndescription: t\n---\n\n黄金三章方法论正文。\n",
+        encoding="utf-8")
+
+    def router(body):
+        return route_by_title(body, {'卷甲': payload(plot('开端')),
+                                '卷乙': payload(plot('收束'))})
+
+    llm, calls = make_llm(router)
+    collector = Collector()
+    await run_tool(store, llm, collector)          # 两卷全规划：卷门对照
+    prompts = [b['messages'][-1]['content'] for b in calls]
+    vol1 = [p for p in prompts if '【本卷】卷甲' in p]
+    vol2 = [p for p in prompts if '【本卷】卷乙' in p]
+    assert vol1 and all('黄金三章方法论正文。' in p for p in vol1)
+    assert vol2 and all('黄金三章方法论正文。' not in p for p in vol2)

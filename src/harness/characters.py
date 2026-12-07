@@ -30,6 +30,7 @@ from harness.llm.client import OpenAICompatClient
 from harness.planning.pure import character_digest
 from harness.prompts.loader import PromptLoader
 from harness.run.events import EventLog
+from harness.skills import character_skill_injection
 from harness.store.frontmatter import FileFormatError
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.tools.base import complete_structured, extract_json
@@ -413,13 +414,17 @@ async def draft_character_card(*, store: ProjectStore, llm: OpenAICompatClient,
         raise ValueError(f"draft_character_card: 未知 role_type={role_type!r}"
                          f"（可用：{'/'.join(ROLE_GUIDES)}）")
     role_label, role_guide = ROLE_GUIDES[role_type]
+    # P53-T4 建卡方法论注入（R1 双通道：role_type 直查 + 需求关键词 → char-craft 兜底；
+    # 无 skill / 全禁用 → "" 字节级零变化）。
     prompt = prompts.render(
         "task.auto_character_create",
         project_info=_project_info_text(store),
         world_entries=_world_entries_text(store),
         existing_characters=_existing_characters_text(store),
         role_type=role_type, role_label=role_label, role_guide=role_guide,
-        requirement=str(requirement or ""), name=name)
+        requirement=str(requirement or ""), name=name) \
+        + character_skill_injection(store.root, role_type,
+                                    f"{name} {requirement or ''}")
     data, usage, reason = await complete_structured(
         llm, model=llm.provider.pro, temperature=0.5, max_tokens=8192,
         prompt=prompt, extract=_first_dict)

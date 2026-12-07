@@ -920,3 +920,27 @@ async def test_prepend_normalizes_legacy_weight_beats(store, make_llm):
     assert all("weight" not in b for b in beats)         # 旧 weight 已剥
     assert [b["expected_words"] for b in beats[1:]] == [440] * 5   # (3000-800)/5
     assert "未重新平衡（Σ 预估 3000）" in result.text     # Σ 注记诚实（含旧拍预估）
+
+
+
+async def test_beats_prompt_injects_plot_design_skill(store, make_llm):
+    """P53-T4 R4：拆章 prompt 尾挂 plot-design 单篇；无 skill 目录 → 零变化（既有用例全绿已证）。"""
+    skill_dir = store.root / '.harness' / 'skills' / 'plot-design'
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: plot-design\ndescription: t\n---\n\n拆章方法论正文。\n",
+        encoding="utf-8")
+
+    seen = []
+
+    def beats_fn(prompt):
+        seen.append(prompt)
+        return beats_payload(5, 1)
+
+    llm, _calls = make_llm(make_router(
+        lambda p: units_payload(UNITS_4),
+        lambda p: headers_payload([(1, '独章题名', '独章目标')]),
+        beats_fn))
+    collector = Collector()
+    await run_tool(store, llm, collector, {"plot_id": "1-2", "target_words": 4000})
+    assert seen and all("拆章方法论正文。" in p for p in seen)

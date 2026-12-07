@@ -34,6 +34,7 @@ from harness.store.project import ProjectStore
 __all__ = [
     "TARGETED_INJECT",
     "Skill",
+    "character_skill_injection",
     "copy_skill",
     "import_target",
     "list_skills",
@@ -64,10 +65,15 @@ PROJECT_SKILLS_DIR = Path(".harness") / "skills"
 #: 定向注入映射：任务提示词 key → skill 名（裁定 17：三键——本地实际存在的三个 render 点；
 #: auto_build_world/auto_world_expand/auto_character_create 三工具本地不存在，世界/角色创建
 #: 实际走 edit_by_command，故挂点为 task.auto_modify_propose）。
+#: P53-T4 规划池扩容（tuple = 顺序即优先级，char_cap 丢尾）：master 加情节设计/套路爽点/
+#: 金手指；plots 加大纲/伏笔/高潮（golden-three 走 extra 卷门，仅第 1 卷，R3）；
+#: chapter_beats 挂 plot-design 单篇（R4）；modify 加世界观手册。
+#: 角色建卡不走本表——R1 双通道走 character_skill_injection（characters.py）。
 TARGETED_INJECT: dict[str, str | tuple[str, ...]] = {
-    "task.auto_master_plan": "master_plan",
-    "task.auto_plan_plots": "plan_plots",
-    "task.auto_modify_propose": "world_building",
+    "task.auto_master_plan": ("master_plan", "plot-design", "plot-tropes", "cheat-design"),
+    "task.auto_plan_plots": ("plan_plots", "plot-outline", "plot-foreshadow", "plot-climax"),
+    "task.auto_modify_propose": ("world_building", "world-building-handbook"),
+    "task.chapter_beats": ("plot-design",),
 }
 
 #: 规划链多 skill 注入的总字符预算（P53）：多篇合计超顶 → 丢尾部低优先级篇
@@ -303,10 +309,11 @@ def set_skill_disabled(store_root: Path, dirname: str, disabled: bool,
     return False
 
 
-def skill_injection(root: Path, task_key: str, user_dir: Path | None = None) -> str:
+def skill_injection(root: Path, task_key: str, user_dir: Path | None = None, *,
+                    extra: tuple[str, ...] = ()) -> str:
     """定向注入块：查 ``TARGETED_INJECT`` → 取 skill → 渲染；无映射 / 无 skill → ``""``。
 
-    渲染口径：``"\\n\\n【技能：{name}】\\n{body}"``（body = SKILL.md 全文含 frontmatter）。
+    渲染口径：``"\n\n【技能：{name}】\n{body}"``（body = SKILL.md 全文含 frontmatter）。
     返回 ``""`` 时调用点**字节级零变化**——现有测试必须原样全绿。
 
     查找键**先目录名、后 frontmatter name**（两者命中其一即算找到）：目录名优先保证
@@ -316,11 +323,13 @@ def skill_injection(root: Path, task_key: str, user_dir: Path | None = None) -> 
     **P53 多 skill**：映射值放宽为 ``str | tuple[str, ...]``——tuple 按序渲染多篇
     （顺序即优先级），总字符超 :data:`PLAN_SKILL_CHAR_CAP` → 丢尾部篇（首篇全量，
     不截断，R2）；str 旧行为逐字不变。映射到不存在的 skill 名 → 跳过该项不阻断其余。
+    ``extra``（P53-T4）：调用点条件附加篇（如 golden-three 仅第 1 卷入池，R3），
+    垫在映射篇之后（最低优先级）；缺省 ``()`` → 行为与旧版逐字一致。
     """
     mapped = TARGETED_INJECT.get(task_key)
-    if not mapped:
+    if not mapped and not extra:
         return ""
-    names = (mapped,) if isinstance(mapped, str) else tuple(mapped)
+    names = ((mapped,) if isinstance(mapped, str) else tuple(mapped or ())) + tuple(extra)
     total = 0
     parts: list[str] = []
     for name in names:
@@ -336,6 +345,22 @@ def skill_injection(root: Path, task_key: str, user_dir: Path | None = None) -> 
     return "".join(parts)
 
 
+def _route_slugs(text: str, pool: tuple[str, ...]) -> list[str]:
+    """pool 内按命中词数降序（同数取 pool 序前）返回命中 slug；无命中/空文本 → ``[]``。"""
+    if not text:
+        return []
+    scored: list[tuple[int, int, str]] = []      # (命中数, pool序, slug)
+    for idx, slug in enumerate(pool):
+        kws = CRAFT_ROUTES.get(slug)
+        if not kws:
+            continue
+        hits = sum(1 for kw in kws if kw in text)
+        if hits:
+            scored.append((hits, idx, slug))
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    return [slug for _hits, _idx, slug in scored]
+
+
 def route_skill_injection(root: Path, text: str, pool: tuple[str, ...], *,
                           cap: int = 1, char_cap: int = 8000,
                           user_dir: Path | None = None) -> str:
@@ -346,23 +371,9 @@ def route_skill_injection(root: Path, text: str, pool: tuple[str, ...], *,
     合计超 ``char_cap`` → 丢尾部（首篇全量）。无命中 / 无 skill / 被禁用 → ``""``
     （调用点字节级零变化）。``text`` 通常 = 本拍 event+pov+location。
     """
-    if not text:
-        return ""
-    scored: list[tuple[int, int, str]] = []      # (命中数, pool序, slug)
-    for idx, slug in enumerate(pool):
-        kws = CRAFT_ROUTES.get(slug)
-        if not kws:
-            continue
-        hits = sum(1 for kw in kws if kw in text)
-        if hits:
-            scored.append((hits, idx, slug))
-    if not scored:
-        return ""
-    scored.sort(key=lambda t: (-t[0], t[1]))
-
     total = 0
     parts: list[str] = []
-    for _hits, _idx, slug in scored[:cap]:
+    for slug in _route_slugs(text, pool)[:cap]:
         skill = load_skill_by_dir(root, slug, user_dir)
         if skill is None:
             skill = _load_by_meta_name(root, slug, user_dir)
@@ -373,6 +384,40 @@ def route_skill_injection(root: Path, text: str, pool: tuple[str, ...], *,
         total += len(skill.body)
         parts.append(f"\n\n【技能：{skill.name}】\n{skill.body}")
     return "".join(parts)
+
+
+#: R1 角色路由直查表：role_type → 专篇 slug（daily 不直查——走关键词/总纲通道）。
+ROLE_SKILL_ROUTES: dict[str, str] = {
+    "protagonist": "char-protagonist",
+    "major": "char-supporting",
+    "supporting": "char-supporting",
+}
+
+#: R1 角色关键词路由池（CRAFT_ROUTES 内的 char-villain / char-female 条目）。
+CHAR_KEYWORD_POOL = ("char-villain", "char-female")
+
+
+def character_skill_injection(root: Path, role_type: str, text: str, *,
+                              user_dir: Path | None = None) -> str:
+    """建卡注入（P53-T4，R1 双通道）：role_type 直查 → 需求/名字文本关键词路由
+    （反派/恶役→char-villain、女主/少女→char-female）→ char-craft 总纲兜底。
+
+    优先级链逐级尝试，首个存在且未禁用的篇胜出；全链尽 → ``""``（零变化）。
+    """
+    candidates: list[str] = []
+    direct = ROLE_SKILL_ROUTES.get(str(role_type or "").strip())
+    if direct:
+        candidates.append(direct)
+    candidates.extend(_route_slugs(text, CHAR_KEYWORD_POOL))
+    candidates.append("char-craft")
+    for slug in candidates:
+        skill = load_skill_by_dir(root, slug, user_dir)
+        if skill is None:
+            skill = _load_by_meta_name(root, slug, user_dir)
+        if skill is None or skill.disabled:
+            continue
+        return f"\n\n【技能：{skill.name}】\n{skill.body}"
+    return ""
 
 
 # ------------------------------------------------------------------ 只读工具（零 LLM）

@@ -198,7 +198,9 @@ async def master_plan(store: ProjectStore, llm: OpenAICompatClient, prompts: Pro
                     else scope_block)
             base_prompt = insert_before_output_section(
                 prompts.render("task.auto_plan_plots", **variables), checklist) \
-                + skill_injection(store.root, "task.auto_plan_plots")
+                + skill_injection(store.root, "task.auto_plan_plots",
+                                  extra=("plot-golden-three",)
+                                  if arc.get("vol") == 1 else ())   # P53 R3：仅第 1 卷入池
 
             async def _run(note_suffix: str) -> object | None:
                 prompt = base_prompt + note_suffix

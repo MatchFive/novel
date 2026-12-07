@@ -252,3 +252,55 @@ def test_draft_endpoint_returns_card(client, fx, monkeypatch):
     payload = resp.json()
     assert payload["card"]["name"] == "苏晚"
     assert seen == {"name": "苏晚", "role_type": "major", "requirement": "师姐"}
+
+
+# ------------------------------------------------------------------ P53-T4 建卡方法论注入
+
+def _write_skill_md(base, slug, body):
+    d = base / slug
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_text(
+        f"---\nname: {slug}\ndescription: t\n---\n\n{body}\n", encoding="utf-8")
+
+
+async def test_draft_injects_character_skill(tmp_path, fake_llm, project, monkeypatch):
+    """R1 接线：prompt 尾注入角色方法论（role_type 直查）；无 skill → 零变化。"""
+    from harness import skills as skills_mod
+    from harness.characters import draft_character_card
+
+    info, store = project
+    empty = tmp_path / "uskills"
+    empty.mkdir()
+    monkeypatch.setattr(skills_mod, "user_skills_dir", lambda: empty)
+    llm = fake_llm([_Resp(_payload(name="甲", role_type="protagonist")),
+                    _Resp(_payload(name="甲", role_type="protagonist"))])
+    await draft_character_card(store=store, llm=llm, prompts=_prompts(info),
+                               settings=None, name="甲", role_type="protagonist")
+    assert "【技能：" not in llm.calls[0]["prompt"]   # 零变化
+
+    _write_skill_md(empty, "char-protagonist", "主角方法论正文。")
+    llm.calls.clear()
+    await draft_character_card(store=store, llm=llm, prompts=_prompts(info),
+                               settings=None, name="甲", role_type="protagonist",
+                               requirement="师兄型")
+    assert "主角方法论正文。" in llm.calls[0]["prompt"]
+
+
+async def test_draft_injects_keyword_route_before_fallback(tmp_path, fake_llm, project,
+                                                           monkeypatch):
+    """R1 关键词通道：daily + 需求含「反派」→ char-villain（不落到 char-craft）。"""
+    from harness import skills as skills_mod
+    from harness.characters import draft_character_card
+
+    info, store = project
+    user_dir = tmp_path / "uskills"
+    _write_skill_md(user_dir, "char-villain", "反派塑造法。")
+    _write_skill_md(user_dir, "char-craft", "人物塑造总纲。")
+    monkeypatch.setattr(skills_mod, "user_skills_dir", lambda: user_dir)
+    llm = fake_llm([_Resp(_payload(name="魔尊", role_type="daily"))])
+    await draft_character_card(store=store, llm=llm, prompts=_prompts(info),
+                               settings=None, name="魔尊", role_type="daily",
+                               requirement="幕后大反派")
+    prompt = llm.calls[0]["prompt"]
+    assert "反派塑造法。" in prompt
+    assert "人物塑造总纲。" not in prompt

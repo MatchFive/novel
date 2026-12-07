@@ -306,7 +306,12 @@ def save_style(store: ProjectStore, content: str) -> None:
 
 
 #: TARGETED_INJECT 反映射：skill 名 → task_key（injection 标注用，P43-T5）。
-_TARGETED_BY_SKILL = {skill_name: task_key for task_key, skill_name in TARGETED_INJECT.items()}
+#: P53-T4 值放宽 str | tuple——逐名展开（首个 task_key 胜，setdefault 防互相覆盖）。
+_TARGETED_BY_SKILL: dict[str, str] = {}
+for _task_key, _names in TARGETED_INJECT.items():
+    for _name in (_names if isinstance(_names, tuple) else (_names,)):
+        _TARGETED_BY_SKILL.setdefault(_name, _task_key)
+del _task_key, _names, _name
 
 
 def _injection_label(dirname: str, name: str, scope: str) -> str:

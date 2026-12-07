@@ -64,6 +64,7 @@ from harness.planning.pure import (
 )
 from harness.projects import README_FIELDS
 from harness.prompts.loader import PromptLoader
+from harness.skills import skill_injection
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.tools.base import (
     EmitFn,
@@ -273,7 +274,8 @@ async def _expand_beats(store: ProjectStore, llm: OpenAICompatClient, provider,
                                siblings=sibs, units=units_of.get(doc.seq) or [],
                                carry=carry)
         prompt = prompts.render_with_blocks("task.chapter_beats", variables,
-                                            [variables["units_block"]])
+                                            [variables["units_block"]]) \
+            + skill_injection(store.root, "task.chapter_beats")   # P53-T4 R4：plot-design 单篇
         state: dict = {"usage": None, "reason": ""}
 
         async def _run(note_suffix: str, _prompt: str = prompt,

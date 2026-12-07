@@ -381,12 +381,14 @@ def test_skill_injection_prefers_directory_name(store, user_dir):
 
 
 def test_targeted_inject_mapping_three_keys():
-    """裁定 17：映射固定三键（本地实际存在的三个 render 点）。"""
-    assert TARGETED_INJECT == {
-        "task.auto_master_plan": "master_plan",
-        "task.auto_plan_plots": "plan_plots",
-        "task.auto_modify_propose": "world_building",
-    }
+    """裁定 17 三键仍在（render 点）；P53-T4 值扩容为 tuple 规划池（顺序即优先级）。"""
+    assert set(TARGETED_INJECT) == {"task.auto_master_plan", "task.auto_plan_plots",
+                                    "task.auto_modify_propose", "task.chapter_beats"}
+    # 三个裁定 17 挂点保留旧首篇（名在→行为兼容；不在→跳过不阻断）
+    assert TARGETED_INJECT["task.auto_master_plan"][0] == "master_plan"
+    assert TARGETED_INJECT["task.auto_plan_plots"][0] == "plan_plots"
+    assert TARGETED_INJECT["task.auto_modify_propose"][0] == "world_building"
+    assert TARGETED_INJECT["task.chapter_beats"] == ("plot-design",)   # R4 拆章单篇
 
 
 # ------------------------------------------------------------------ 只读工具
@@ -878,3 +880,81 @@ def test_skill_injection_tuple_tail_dropped_over_budget(store, user_dir):
     finally:
         skills.TARGETED_INJECT.clear()
         skills.TARGETED_INJECT.update(old)
+
+
+# ------------------------------------------------------------------ P53-T4 规划链接线
+
+def test_skill_injection_extra_appends_lowest_priority(store, user_dir):
+    """extra 名追加在映射之后（最低优先级）；extra 缺省 → 旧行为零变化（R3 卷门）。"""
+    from harness import skills
+
+    write_skill(user_dir, "plot-design", name="plot-design", body="情节设计指南。")
+    write_skill(user_dir, "plot-golden-three", name="plot-golden-three", body="黄金三章指南。")
+    old = skills.TARGETED_INJECT.copy()
+    skills.TARGETED_INJECT["task.auto_plan_plots"] = ("plan_plots", "plot-design")
+    try:
+        out = skill_injection(store.root, "task.auto_plan_plots", user_dir,
+                              extra=("plot-golden-three",))
+        i_map = out.find("【技能：plot-design】")
+        i_extra = out.find("【技能：plot-golden-three】")
+        assert -1 < i_map < i_extra                    # 映射优先，extra 垫后
+        plain = skill_injection(store.root, "task.auto_plan_plots", user_dir)
+        assert "黄金三章指南。" not in plain   # 缺省零变化
+    finally:
+        skills.TARGETED_INJECT.clear()
+        skills.TARGETED_INJECT.update(old)
+
+
+# ------------------------------------------------------------------ P53-T4 R1 角色路由
+
+def test_character_skill_injection_role_direct(store, user_dir):
+    """role_type 直查：protagonist→char-protagonist；major/supporting→char-supporting。"""
+    from harness.skills import character_skill_injection
+
+    write_skill(user_dir, "char-protagonist", name="char-protagonist", body="主角设计指南。")
+    write_skill(user_dir, "char-supporting", name="char-supporting", body="配角设计指南。")
+    out = character_skill_injection(store.root, "protagonist", "", user_dir=user_dir)
+    assert "主角设计指南。" in out
+    assert "配角设计指南。" in character_skill_injection(
+        store.root, "major", "", user_dir=user_dir)
+    assert "配角设计指南。" in character_skill_injection(
+        store.root, "supporting", "反派", user_dir=user_dir)  # 直查优先于关键词
+
+
+def test_character_skill_injection_keyword(store, user_dir):
+    """直查未命中 → 需求文本关键词路由：反派/恶役→char-villain；女主/少女→char-female。"""
+    from harness.skills import character_skill_injection
+
+    write_skill(user_dir, "char-villain", name="char-villain", body="反派设计指南。")
+    write_skill(user_dir, "char-female", name="char-female", body="女性角色指南。")
+    out = character_skill_injection(store.root, "daily",
+                                    "幕后大反派，恶役担当",
+                                    user_dir=user_dir)
+    assert "反派设计指南。" in out
+    out2 = character_skill_injection(store.root, "", "女主，少女心事",
+                                     user_dir=user_dir)
+    assert "女性角色指南。" in out2
+
+
+def test_character_skill_injection_fallback_craft(store, user_dir):
+    """两通道皆空 → char-craft 总纲兜底；总纲也不存在 → \"\"（零变化）。"""
+    from harness.skills import character_skill_injection
+
+    assert character_skill_injection(store.root, "daily", "一个老掌柜",
+                                     user_dir=user_dir) == ""
+    write_skill(user_dir, "char-craft", name="char-craft", body="人物塑造总纲。")
+    out = character_skill_injection(store.root, "daily", "一个老掌柜",
+                                    user_dir=user_dir)
+    assert "人物塑造总纲。" in out
+
+
+def test_character_skill_injection_disabled_zero(store, user_dir):
+    """命中篇被禁用 → 不注入（不跨篇回落由调用方兜底链保证：禁用即定，P43 裁决 1）。"""
+    from harness.skills import character_skill_injection
+
+    write_skill(user_dir, "char-protagonist", name="char-protagonist", body="主角设计指南。")
+    (user_dir / "char-protagonist" / ".disabled").touch()
+    write_skill(user_dir, "char-craft", name="char-craft", body="人物塑造总纲。")
+    out = character_skill_injection(store.root, "protagonist", "", user_dir=user_dir)
+    assert "主角设计指南。" not in out
+    assert "人物塑造总纲。" in out   # 兜底 char-craft
