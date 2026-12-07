@@ -769,3 +769,112 @@ def _beats():
 def _selected():
     return {"character_names": ["甲"], "world_titles": ["青石宗"]}
 
+
+
+# ------------------------------------------------------------------ P53 拍级关键词路由
+
+PROSE_POOL = ("prose-battle", "prose-psychology", "prose-dialogue")
+
+
+def test_route_skill_injection_hit(store, user_dir):
+    """战斗拍文本命中 prose-battle → 渲染该 skill 注入块（同定向注入口径）。"""
+    from harness.skills import route_skill_injection
+
+    write_skill(user_dir, "prose-battle", name="prose-battle",
+                description="战斗场面", body="战斗先定空间再定节奏。")
+
+    out = route_skill_injection(store.root, "双方拔刀厮杀，箭雨压来",
+                                PROSE_POOL, user_dir=user_dir)
+
+    assert out.startswith("\n\n【技能：prose-battle】")
+    assert "战斗先定空间再定节奏。" in out
+
+
+def test_route_skill_injection_multi_hit_picks_most(store, user_dir):
+    """多命中取命中词数最多者；同数取 pool 序前者。"""
+    from harness.skills import route_skill_injection
+
+    write_skill(user_dir, "prose-battle", name="prose-battle", body="战斗指南。")
+    write_skill(user_dir, "prose-psychology", name="prose-psychology", body="心理指南。")
+
+    out = route_skill_injection(
+        store.root, "他暗想心里挣扎，又拔刀厮杀", PROSE_POOL, user_dir=user_dir)
+    assert "战斗指南。" in out and "心理指南。" not in out   # battle: 拔刀/厮杀=2 > psych: 暗想/挣扎=2? 同数取序前
+
+    out2 = route_skill_injection(
+        store.root, "他暗想心里挣扎犹豫，对方拔刀厮杀", PROSE_POOL, user_dir=user_dir)
+    assert "心理指南。" in out2 and "战斗指南。" not in out2   # psych: 3 > battle: 2
+
+
+def test_route_skill_injection_no_hit_zero_change(store, user_dir):
+    """无命中/无 skill/空文本 → ""（字节级零变化，正文链每拍调用必须有此纪律）。"""
+    from harness.skills import route_skill_injection
+
+    assert route_skill_injection(store.root, "众人核账落印", PROSE_POOL,
+                                 user_dir=user_dir) == ""
+    assert route_skill_injection(store.root, "", PROSE_POOL, user_dir=user_dir) == ""
+
+
+def test_route_skill_injection_disabled_skipped(store, user_dir):
+    """命中但 skill 被 .disabled 禁用 → 不注入（不回落别的）。"""
+    from harness.skills import route_skill_injection
+
+    write_skill(user_dir, "prose-battle", name="prose-battle", body="战斗指南。")
+    (user_dir / "prose-battle" / ".disabled").touch()
+
+    assert route_skill_injection(store.root, "双方拔刀厮杀", PROSE_POOL,
+                                 user_dir=user_dir) == ""
+
+
+def test_route_skill_injection_cap_char_budget(store, user_dir):
+    """R2：首篇全量注入（绝不截断正文）；多篇合计超 char_cap 丢尾部低优先级篇。"""
+    from harness.skills import route_skill_injection
+
+    write_skill(user_dir, "prose-battle", name="prose-battle",
+                body="战斗指南" + "战" * 100)          # 110 字 > char_cap=80
+    out = route_skill_injection(store.root, "双方拔刀厮杀", PROSE_POOL,
+                                char_cap=80, user_dir=user_dir)
+    assert "战" * 100 in out                            # 单篇超 cap 仍全量，不截断
+
+    write_skill(user_dir, "prose-psychology", name="prose-psychology",
+                body="心理指南" + "心" * 100)
+    out2 = route_skill_injection(store.root, "他暗想挣扎，对方拔刀厮杀", PROSE_POOL,
+                                 cap=2, char_cap=120, user_dir=user_dir)
+    assert out2.count("【技能：") == 1                  # 首篇全量 110 + 次篇 110 > 120 → 尾部丢
+
+
+# ------------------------------------------------------------------ P53 规划链多 skill 映射
+
+def test_skill_injection_tuple_mapping_renders_in_order(store, user_dir):
+    """TARGETED_INJECT 值放宽 str | tuple：tuple 按序渲染多 skill（总预算内）。"""
+    from harness import skills
+
+    write_skill(user_dir, "plot-design", name="plot-design", body="情节设计指南。")
+    write_skill(user_dir, "plot-tropes", name="plot-tropes", body="爽点指南。")
+    old = skills.TARGETED_INJECT.copy()
+    skills.TARGETED_INJECT["task.auto_master_plan"] = ("plot-design", "plot-tropes")
+    try:
+        out = skill_injection(store.root, "task.auto_master_plan", user_dir)
+        i1, i2 = out.find("【技能：plot-design】"), out.find("【技能：plot-tropes】")
+        assert -1 < i1 < i2                              # 映射顺序即优先级顺序
+        assert "情节设计指南。" in out and "爽点指南。" in out
+    finally:
+        skills.TARGETED_INJECT.clear()
+        skills.TARGETED_INJECT.update(old)
+
+
+def test_skill_injection_tuple_tail_dropped_over_budget(store, user_dir):
+    """多 skill 合计超规划链预算 → 丢尾部篇（映射顺序即优先级），首篇全量。"""
+    from harness import skills
+
+    write_skill(user_dir, "plot-design", name="plot-design", body="情节设计" + "情" * 13000)               # 超 12K 规划预算
+    write_skill(user_dir, "plot-tropes", name="plot-tropes", body="爽点指南。")
+    old = skills.TARGETED_INJECT.copy()
+    skills.TARGETED_INJECT["task.auto_master_plan"] = ("plot-design", "plot-tropes")
+    try:
+        out = skill_injection(store.root, "task.auto_master_plan", user_dir)
+        assert "情" * 13000 in out                        # 首篇全量注入（R2 不截断）                        # 首篇全量注入
+        assert "爽点指南。" not in out                  # 尾部超预算丢弃
+    finally:
+        skills.TARGETED_INJECT.clear()
+        skills.TARGETED_INJECT.update(old)

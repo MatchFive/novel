@@ -41,6 +41,7 @@ __all__ = [
     "load_skill_by_dir",
     "read_skill",
     "resolve_import",
+    "route_skill_injection",
     "scan_skills",
     "skill_injection",
     "user_skills_dir",
@@ -63,10 +64,26 @@ PROJECT_SKILLS_DIR = Path(".harness") / "skills"
 #: 定向注入映射：任务提示词 key → skill 名（裁定 17：三键——本地实际存在的三个 render 点；
 #: auto_build_world/auto_world_expand/auto_character_create 三工具本地不存在，世界/角色创建
 #: 实际走 edit_by_command，故挂点为 task.auto_modify_propose）。
-TARGETED_INJECT: dict[str, str] = {
+TARGETED_INJECT: dict[str, str | tuple[str, ...]] = {
     "task.auto_master_plan": "master_plan",
     "task.auto_plan_plots": "plan_plots",
     "task.auto_modify_propose": "world_building",
+}
+
+#: 规划链多 skill 注入的总字符预算（P53）：多篇合计超顶 → 丢尾部低优先级篇
+#: （映射顺序即优先级）；任何情况不截断单篇正文（R2）。
+PLAN_SKILL_CHAR_CAP = 12_000
+
+#: 拍级关键词路由表（P53）：skill slug → 触发关键词（命中任一即候选）。
+#: 关键词表是拍板起点（设计 §②），按实测微调；宁缺勿滥——误命中挤掉正确篇。
+CRAFT_ROUTES: dict[str, tuple[str, ...]] = {
+    "prose-battle": ("厮杀", "拔刀", "箭雨", "交火", "伏击", "袭击", "交战", "武斗", "动手"),
+    "prose-psychology": ("暗想", "心想", "挣扎", "犹豫", "决意", "动摇", "盘算", "愧疚", "恐惧"),
+    "prose-dialogue": ("谈判", "质问", "对质", "争执", "说服", "宣读", "对答"),
+    "prose-atmosphere": ("夜色", "雨", "雪", "雾", "天色", "晨光", "黄昏", "氛围"),
+    # R1 角色专篇（建卡需求文本路由；role_type 直查之外的关键词通道）
+    "char-villain": ("反派", "恶役", "魔头", "仇敌"),
+    "char-female": ("女主", "少女", "女子", "姑娘", "女将"),
 }
 
 
@@ -295,16 +312,67 @@ def skill_injection(root: Path, task_key: str, user_dir: Path | None = None) -> 
     查找键**先目录名、后 frontmatter name**（两者命中其一即算找到）：目录名优先保证
     「目录即身份」的直觉（M-12），frontmatter name 兜底保住旧行为——目录名与
     frontmatter name 不同时，注入不得静默消失（同一类「静默失效」）。
+
+    **P53 多 skill**：映射值放宽为 ``str | tuple[str, ...]``——tuple 按序渲染多篇
+    （顺序即优先级），总字符超 :data:`PLAN_SKILL_CHAR_CAP` → 丢尾部篇（首篇全量，
+    不截断，R2）；str 旧行为逐字不变。映射到不存在的 skill 名 → 跳过该项不阻断其余。
     """
-    skill_name = TARGETED_INJECT.get(task_key)
-    if not skill_name:
+    mapped = TARGETED_INJECT.get(task_key)
+    if not mapped:
         return ""
-    skill = load_skill_by_dir(root, skill_name, user_dir)
-    if skill is None:
-        skill = _load_by_meta_name(root, skill_name, user_dir)
-    if skill is None:
+    names = (mapped,) if isinstance(mapped, str) else tuple(mapped)
+    total = 0
+    parts: list[str] = []
+    for name in names:
+        skill = load_skill_by_dir(root, name, user_dir)
+        if skill is None:
+            skill = _load_by_meta_name(root, name, user_dir)
+        if skill is None or skill.disabled:
+            continue
+        if parts and total + len(skill.body) > PLAN_SKILL_CHAR_CAP:
+            break                                # 尾部篇超预算丢弃（R2：首篇永不丢）
+        total += len(skill.body)
+        parts.append(f"\n\n【技能：{skill.name}】\n{skill.body}")
+    return "".join(parts)
+
+
+def route_skill_injection(root: Path, text: str, pool: tuple[str, ...], *,
+                          cap: int = 1, char_cap: int = 8000,
+                          user_dir: Path | None = None) -> str:
+    """拍级关键词路由（P53）：``text`` 命中 pool 内 skill 的关键词 → 渲染注入块。
+
+    多命中取命中词数最多者（同数取 pool 序前）；最多 ``cap`` 篇；单篇超 ``char_cap``
+    仍**全量注入**（原样转换精神，R2——cap 只是多篇取舍上限，不是截断刀）；多篇
+    合计超 ``char_cap`` → 丢尾部（首篇全量）。无命中 / 无 skill / 被禁用 → ``""``
+    （调用点字节级零变化）。``text`` 通常 = 本拍 event+pov+location。
+    """
+    if not text:
         return ""
-    return f"\n\n【技能：{skill.name}】\n{skill.body}"
+    scored: list[tuple[int, int, str]] = []      # (命中数, pool序, slug)
+    for idx, slug in enumerate(pool):
+        kws = CRAFT_ROUTES.get(slug)
+        if not kws:
+            continue
+        hits = sum(1 for kw in kws if kw in text)
+        if hits:
+            scored.append((hits, idx, slug))
+    if not scored:
+        return ""
+    scored.sort(key=lambda t: (-t[0], t[1]))
+
+    total = 0
+    parts: list[str] = []
+    for _hits, _idx, slug in scored[:cap]:
+        skill = load_skill_by_dir(root, slug, user_dir)
+        if skill is None:
+            skill = _load_by_meta_name(root, slug, user_dir)
+        if skill is None or skill.disabled:
+            continue
+        if parts and total + len(skill.body) > char_cap:
+            break                              # 尾部篇超预算丢弃（R2：首篇全量）
+        total += len(skill.body)
+        parts.append(f"\n\n【技能：{skill.name}】\n{skill.body}")
+    return "".join(parts)
 
 
 # ------------------------------------------------------------------ 只读工具（零 LLM）
