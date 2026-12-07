@@ -35,15 +35,22 @@ def _ensure_utf8_stdio() -> None:
 
 
 def _web_main(argv: list[str]) -> int:
-    """``harness web``：FastAPI 骨架 + 只读 API（Task 4）。只绑 127.0.0.1，不鉴权。"""
+    """``harness web``：FastAPI 骨架 + 只读 API（Task 4）。默认只绑 127.0.0.1，不鉴权。
+
+    P52：``--host`` 可改绑定地址（如 0.0.0.0 供局域网访问）——**无鉴权**，放开即把
+    项目删除/配置读写/审批应答等全部能力暴露给同网段，须用户显式选择。
+    """
     import threading
     import webbrowser
 
     parser = argparse.ArgumentParser(
         prog="harness web",
-        description="启动本机 Web UI（127.0.0.1，无鉴权；--no-browser 不自动开浏览器）。",
+        description="启动本机 Web UI（默认 127.0.0.1，无鉴权；--no-browser 不自动开浏览器）。",
     )
     parser.add_argument("--port", type=int, default=8848)
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="绑定地址（默认 127.0.0.1 仅本机；0.0.0.0 局域网可访——"
+                             "应用无鉴权，同网段任何人可读写项目，慎用）")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     parser.add_argument("--library", help="测试钩子：覆盖 settings.library_root")
     args = parser.parse_args(argv)
@@ -65,7 +72,7 @@ def _web_main(argv: list[str]) -> int:
 
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 
