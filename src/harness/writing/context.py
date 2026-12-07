@@ -30,7 +30,7 @@ from harness.memory.inject import (
 from harness.planning.context import _story_settings
 from harness.planning.pure import story_block
 from harness.prompts.loader import PromptLoader
-from harness.skills import load_skill_by_dir
+from harness.skills import load_skill_by_dir, route_skill_injection
 from harness.store.frontmatter import FileFormatError, split_file
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.text import PROFILE_FIELDS, as_list, as_text, normalize_profile
@@ -529,11 +529,50 @@ def chapter_memory_bundle(chapter_doc: ChapterDoc, beats: list, selected: dict,
                                cur_seq=cur_seq, query=query)
 
 
+# ================================================================ P53 拍级写作技巧路由
+
+#: 拍级路由池（场面描写类 4 篇；prose-opening 走 R3 开篇特例，不在池内）
+PROSE_POOL = ("prose-battle", "prose-psychology", "prose-dialogue", "prose-atmosphere")
+
+#: 开篇章（全书 seq≤3）无条件注入 prose-opening 的章号上限（R3，不占 cap）
+OPENING_MAX_SEQ = 3
+
+
+def _beat_routing_text(beats: list, target_beat: str) -> str:
+    """本拍 event+pov+location 拼接（路由匹配文本）；未命中拍 → 用 target_beat 原文兜底。"""
+    for b in beats or []:
+        if isinstance(b, dict) and as_text(b.get("event")) == target_beat:
+            return " ".join(x for x in (as_text(b.get("pov")), as_text(b.get("location")),
+                                        as_text(b.get("event"))) if x)
+    return target_beat or ""
+
+
+def _craft_skills_block(store: ProjectStore, cur_seq: int, beats: list,
+                        target_beat: str, skills_dir) -> str:
+    """P53 写作技巧块（进 core 尾部，预算裁剪永不丢）。
+
+    拍级关键词路由（cap=1，单篇全量不截断——R2）+ seq≤3 无条件叠加 prose-opening
+    （R3，不占 cap）。全部无命中 / 无 skill / 被禁用 → ``""``（调用点字节级零变化）。
+    """
+    parts: list[str] = []
+    if cur_seq and cur_seq <= OPENING_MAX_SEQ:
+        opening = load_skill_by_dir(store.root, "prose-opening", skills_dir)
+        if opening is not None and not opening.disabled:
+            parts.append(f"【技能：{opening.name}】\n{opening.body}")
+    routed = route_skill_injection(store.root, _beat_routing_text(beats, target_beat),
+                                   PROSE_POOL, user_dir=skills_dir)
+    if routed:
+        parts.append(routed.lstrip("\n"))
+    if not parts:
+        return ""
+    return _fmt("【写作技巧（本篇适用）】", "\n\n".join(parts))
+
+
 def build_draft_context(store: ProjectStore, chapter_doc: ChapterDoc, plot: dict, beats: list,
                         prev_tail: str, selected: dict, target_beat: str = "",
                         recent_draft: str = "", *, mem=None, index=None,
                         bundle=None, web_facts: str = "",
-                        intent_block: str = "") -> DraftContext:
+                        intent_block: str = "", skills_dir=None) -> DraftContext:
     """成稿上下文组装：system（base+方法论+story_block）+ user（core+droppable+task）。
 
     - system:`global.base_prompt` + `global.creation_method`（写作类必带，缺模板不炸）+
@@ -642,6 +681,10 @@ def build_draft_context(store: ProjectStore, chapter_doc: ChapterDoc, plot: dict
         ("pov_memories", _fmt("【视点角色经历档案】",
                               bundle.pov_memories if bundle else "")),
         ("knowledge_state", _fmt("【知识状态（严格遵守）】", knowledge_mat)),
+        # P53 拍级写作技巧（场面描写类路由 + 开篇章 prose-opening）→ core **永不丢**；
+        # 无命中/无 skill → ""（字节级零变化）。
+        ("craft_skills", _craft_skills_block(store, cur_seq, beats, target_beat,
+                                             skills_dir)),
     ]
 
     # seed 同款：模板变量全传 ""（块由代码物理拼接），只填任务指令与章号

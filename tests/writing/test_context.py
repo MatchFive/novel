@@ -8,6 +8,7 @@
 **文件格式 → LLM 提示词**的接缝，测试必须钉死「只经 store 读」的取值口径。
 """
 import re
+from pathlib import Path
 
 import pytest
 
@@ -571,3 +572,66 @@ def test_web_facts_block_absent_by_default(store):
     dc = context.build_draft_context(store, _chapter_doc(), _plot(), BEATS, "",
                                      _selected(), recent_draft="")
     assert "【现实参照】" not in dc.user
+
+
+# ================================================================ P53 写作技巧注入（拍级路由）
+
+def _write_skill(base: Path, slug: str, name: str, body: str) -> None:
+    d = base / slug
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: t\n---\n\n{body}\n", encoding="utf-8")
+
+
+_BATTLE_BEATS = [{"pov": "甲", "location": "演武场", "event": "双方拔刀厮杀"}]
+
+
+def test_craft_skills_battle_beat_injected(store, tmp_path):
+    """战斗拍 → 【写作技巧（本篇适用）】 进 core（永不丢），含 prose-battle 正文。"""
+    user_dir = tmp_path / "uskills"
+    _write_skill(user_dir, "prose-battle", "prose-battle", "战斗先定空间再定节奏。")
+    dc = context.build_draft_context(store, _chapter_doc(), _plot(), _BATTLE_BEATS,
+                                     prev_tail="", selected=_selected(),
+                                     target_beat="双方拔刀厮杀", skills_dir=user_dir)
+    assert "【写作技巧（本篇适用）】" in dc.user
+    assert "战斗先定空间再定节奏。" in dc.user
+
+
+def test_craft_skills_no_hit_zero_change(store, tmp_path):
+    """无命中（哪怕 skill 存在）→ 与空 skills 目录字节一致（零变化纪律）。"""
+    user_dir = tmp_path / "uskills"
+    _write_skill(user_dir, "prose-battle", "prose-battle", "战斗指南。")
+    base = {"prev_tail": "", "selected": _selected(), "target_beat": "长老出题刁难"}
+    dc1 = context.build_draft_context(store, _chapter_doc(), _plot(), BEATS,
+                                      skills_dir=tmp_path / "empty", **base)
+    dc2 = context.build_draft_context(store, _chapter_doc(), _plot(), BEATS,
+                                      skills_dir=user_dir, **base)
+    assert "【写作技巧" not in dc1.user
+    assert dc2.user == dc1.user                       # 字节级零变化
+
+
+def test_craft_skills_prose_opening_seq_le3(store, tmp_path):
+    """R3：seq≤3 无条件注入 prose-opening 且不占 cap（与命中篇叠加）；seq≥4 不注入。"""
+    user_dir = tmp_path / "uskills"
+    _write_skill(user_dir, "prose-opening", "prose-opening", "开篇定生死。")
+    _write_skill(user_dir, "prose-battle", "prose-battle", "战斗指南。")
+    base = {"prev_tail": "", "selected": _selected(), "target_beat": "双方拔刀厮杀",
+            "skills_dir": user_dir}
+    dc3 = context.build_draft_context(store, _chapter_doc(), _plot(), _BATTLE_BEATS,
+                                      **base)                       # seq=3
+    assert "开篇定生死。" in dc3.user and "战斗指南。" in dc3.user
+    doc4 = ChapterDoc(seq=4, meta={**CHAPTER_META, "seq": 4}, body="")
+    dc4 = context.build_draft_context(store, doc4, _plot(), _BATTLE_BEATS, **base)
+    assert "开篇定生死。" not in dc4.user
+    assert "战斗指南。" in dc4.user
+
+
+def test_craft_skills_disabled_not_injected(store, tmp_path):
+    """.disabled 的 skill 视若不存在（P43 裁决 1）；opening 同口径。"""
+    user_dir = tmp_path / "uskills"
+    _write_skill(user_dir, "prose-battle", "prose-battle", "战斗指南。")
+    (user_dir / "prose-battle" / ".disabled").touch()
+    dc = context.build_draft_context(store, _chapter_doc(), _plot(), _BATTLE_BEATS,
+                                     prev_tail="", selected=_selected(),
+                                     target_beat="双方拔刀厮杀", skills_dir=user_dir)
+    assert "【写作技巧" not in dc.user
