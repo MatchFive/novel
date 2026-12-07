@@ -138,10 +138,13 @@ async def test_plan_cast_parses_validates_dedupes(tmp_path):
     assert [(r["name"], r["role_type"]) for r in roster] == [
         ("主角甲", "protagonist"), ("丙", "daily")]
     assert roster[0]["requirement"] == "复仇"
-    # 路由钉死：pro / 0.5 / 4096
+    # 路由钉死：pro / 0.5；max_tokens 4096 是基线，按 prompt 长度走 resolve_max_tokens
+    # 兜底（P54：思考型 provider 同吃预算，4096 钉死曾致卡司规划连续截断失败）
+    from harness.llm.policy import resolve_max_tokens
     assert llm.calls[0]["model"] == "m-pro"
     assert llm.calls[0]["temperature"] == 0.5
-    assert llm.calls[0]["max_tokens"] == 4096
+    assert llm.calls[0]["max_tokens"] == max(4096, resolve_max_tokens(
+        len(llm.calls[0]["prompt"])))
 
 
 async def test_plan_cast_failure_raises(tmp_path):

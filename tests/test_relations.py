@@ -198,7 +198,10 @@ async def test_generate_routing_parse_and_alias_resolution(tmp_path):
 
     assert llm.calls[0]["model"] == "m-std"
     assert llm.calls[0]["temperature"] == 0.6
-    assert llm.calls[0]["max_tokens"] == 4096
+    # P54：4096 基线 + resolve_max_tokens 兜底（思考型 provider 同吃预算）
+    from harness.llm.policy import resolve_max_tokens
+    assert llm.calls[0]["max_tokens"] == max(4096, resolve_max_tokens(
+        len(llm.calls[0]["prompt"])))
     assert "【甲】" in llm.calls[0]["prompt"] and "【乙】" in llm.calls[0]["prompt"]
     assert rels == [
         {"from": "甲", "to": "乙", "relation": "盟友", "description": "d"},

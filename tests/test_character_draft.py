@@ -99,11 +99,13 @@ async def test_draft_normalizes_schema(tmp_path, fake_llm, project):
     assert card["profile"]["ability"] == ""          # None → ""，绝不 "None"
     assert card["profile"]["background"] == ""       # 缺键补 ""
     assert card["arc"] == {"stages": []}
-    # 路由头钉死：pro 档 / temperature=0.5 / max_tokens=8192
+    # 路由头钉死：pro 档 / temperature=0.5；max_tokens 8192 是基线，按 prompt 长度走
+    # resolve_max_tokens 兜底（P54：建卡模板本身 ~11K 字，思考型 provider 下 8192 必截断）
+    from harness.llm.policy import resolve_max_tokens
     call = llm.calls[0]
     assert call["model"] == "m-pro"
     assert call["temperature"] == 0.5
-    assert call["max_tokens"] == 8192
+    assert call["max_tokens"] == max(8192, resolve_max_tokens(len(call["prompt"])))
 
 
 async def test_draft_forces_name_and_role(tmp_path, fake_llm, project):
@@ -304,3 +306,20 @@ async def test_draft_injects_keyword_route_before_fallback(tmp_path, fake_llm, p
     prompt = llm.calls[0]["prompt"]
     assert "反派塑造法。" in prompt
     assert "人物塑造总纲。" not in prompt
+
+
+async def test_draft_max_tokens_grows_with_long_requirement(tmp_path, fake_llm, project):
+    """P54：思考型 provider 与正文同吃预算——需求长时 max_tokens 必须脱离 8192 钉死，
+    走 resolve_max_tokens 兜底（world/规划链 P46 同款），否则输出截断建卡必败。"""
+    from harness.characters import draft_character_card
+    from harness.llm.policy import resolve_max_tokens
+
+    info, store = project
+    long_req = "精通预算与谈判，有隐性的过度承担倾向。" * 120   # ~2400 字需求
+    llm = fake_llm([_Resp(_payload(name="甲", role_type="protagonist"))])
+    await draft_character_card(store=store, llm=llm, prompts=_prompts(info),
+                               settings=None, name="甲", role_type="protagonist",
+                               requirement=long_req)
+    prompt = llm.calls[0]["prompt"]
+    assert llm.calls[0]["max_tokens"] == max(8192, resolve_max_tokens(len(prompt)))
+    assert llm.calls[0]["max_tokens"] > 8192        # 长 prompt 不再被 8192 饿死

@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 
 import httpx
+import pytest
 from tools.test_base import _sse_body
 
 from harness.config import ProviderConfig, Settings
@@ -42,6 +43,17 @@ EXTRACT_OK = json.dumps({"events": [], "character_events": [], "info_updates": [
 FLAVOR_MIDDLES = ["明亮", "晃眼", "刺眼", "灼目", "白炽", "耀眼",
                   "晃荡", "雪亮", "眩目", "烁金", "煌煌", "烨烨"]
 FLAVOR_UNITS = "".join(f"那么{m}，那么刺眼。" for m in FLAVOR_MIDDLES)
+
+
+@pytest.fixture(autouse=True)
+def _no_user_skills(tmp_path, monkeypatch):
+    """P53 后写作链会注入用户级 skills（seq≤3 章无条件 prose-opening，正文含「第一」），
+    本文件断言 prompt 不含前章内容——必须隔离真实 ~/.harness/skills（否则本机绿、
+    干净机器也绿，但只要导入了教程库就红；同 pytest-env-failures 白名单精神）。"""
+    from harness import skills as skills_mod
+    empty = tmp_path / "no_user_skills"
+    empty.mkdir()
+    monkeypatch.setattr(skills_mod, "user_skills_dir", lambda: empty)
 
 
 def make_settings():

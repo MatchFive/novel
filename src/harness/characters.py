@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from harness.llm.client import OpenAICompatClient
+from harness.llm.policy import resolve_max_tokens
 from harness.planning.pure import character_digest
 from harness.prompts.loader import PromptLoader
 from harness.run.events import EventLog
@@ -426,7 +427,8 @@ async def draft_character_card(*, store: ProjectStore, llm: OpenAICompatClient,
         + character_skill_injection(store.root, role_type,
                                     f"{name} {requirement or ''}")
     data, usage, reason = await complete_structured(
-        llm, model=llm.provider.pro, temperature=0.5, max_tokens=8192,
+        llm, model=llm.provider.pro, temperature=0.5,
+        max_tokens=max(8192, resolve_max_tokens(len(prompt))),  # P54：思考与正文同吃预算
         prompt=prompt, extract=_first_dict)
     if not isinstance(data, dict):
         raise CharacterDraftError(reason or "bad_json", usage=usage)
@@ -481,7 +483,8 @@ async def plan_cast(*, store: ProjectStore, llm: OpenAICompatClient,
         existing_characters=_existing_characters_text(store),
         protagonist_slots=str(protagonist_slots))
     data, usage, reason = await complete_structured(
-        llm, model=llm.provider.pro, temperature=0.5, max_tokens=4096,
+        llm, model=llm.provider.pro, temperature=0.5,
+        max_tokens=max(4096, resolve_max_tokens(len(prompt))),  # P54：思考与正文同吃预算
         prompt=prompt, extract=_roster_entries)
     if not isinstance(data, list):
         raise CastPlanError(reason or "empty", usage=usage)
@@ -570,7 +573,8 @@ async def generate_relationship_graph(*, store: ProjectStore, llm: OpenAICompatC
         for card in roster)
     prompt = prompts.render("task.character_relations", cast_cards=cast_cards)
     data, usage, reason = await complete_structured(
-        llm, model=llm.provider.standard, temperature=0.6, max_tokens=4096,
+        llm, model=llm.provider.standard, temperature=0.6,
+        max_tokens=max(4096, resolve_max_tokens(len(prompt))),  # P54：思考与正文同吃预算
         prompt=prompt, extract=_relations_extract)
     if not isinstance(data, list):
         raise CharacterDraftError(reason or "empty", usage=usage)
