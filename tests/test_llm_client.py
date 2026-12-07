@@ -65,6 +65,27 @@ async def test_complete_usage_none_when_absent():
     assert r.usage is None
 
 
+async def test_complete_returns_finish_reason():
+    """P55：finish_reason 挂在 Completion 上返回。截断（length）但内容非空（典型：被
+    max_tokens 截断的半个 JSON）时调用方需要据此区分「模型乱说话」vs「预算截断」——
+    agent loop 的 parse 失败观测靠它定症，不用再猜。"""
+    def handler(req):
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "{\"thought\": \"…\", \"ac"},
+                         "finish_reason": "length"}]})
+    r = await make_client(handler).complete([{"role": "user", "content": "hi"}], model="m")
+    assert r.text                        # 非空：截断的半个 JSON 也带回来
+    assert r.finish_reason == "length"
+
+
+async def test_complete_finish_reason_none_when_absent():
+    """网关未回 finish_reason（旧代理）→ 字段 None，不炸。"""
+    def handler(req):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "你好"}}]})
+    r = await make_client(handler).complete([{"role": "user", "content": "hi"}], model="m")
+    assert r.finish_reason is None
+
+
 async def test_stream_strips_think():
     def handler(req):
         chunks = ['{"choices":[{"delta":{"content":"<think>推理"}}],"model":"m","object":"chat.completion.chunk","created":0}',

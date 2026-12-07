@@ -89,6 +89,17 @@ def _zero_change_sibling_hint(obs: str) -> str:
     return obs
 
 
+def _content_digest(text: str, limit: int = 160) -> str:
+    """单行正文摘要（P55）：parse 失败观测的诊断证据。压行后超限 → 头尾各留一半、
+    中间插省略标记——截断的半个 JSON 要能看到截断处，散文要能看到模型在说什么。"""
+    one_line = " ".join(str(text).split())
+    if len(one_line) <= limit:
+        return one_line
+    marker = "…[中略]…"
+    half = (limit - len(marker)) // 2
+    return one_line[:half] + marker + one_line[-half:]
+
+
 #: 逐工具结果的**严重度**序（failed 最重 → ok 最轻）。
 #: 同一工具在并行批里出现多次时取最重的那个（P21，独立复审 P17-2）。
 _OUTCOME_RANK = {"ok": 0, "noop": 1, "transient": 2, "failed": 3}
@@ -232,7 +243,13 @@ class AgentLoop:
                 try:
                     decision = parse_step(response)
                 except StepParseError as exc:
-                    self._record_result("parse", f"步决策解析失败：{exc}")
+                    # P55：观测自带诊断证据（finish_reason + 正文摘要）——parse 失败六连发
+                    # 时 events.jsonl 自身就能区分「finish=length 预算截断」vs「finish=stop
+                    # 模型散文」，不用对着一句干巴巴的解析失败猜病因。
+                    fr = getattr(completion, "finish_reason", None) or "无"
+                    self._record_result(
+                        "parse", f"步决策解析失败：{exc}（finish={fr}；"
+                                 f"正文摘要：「{_content_digest(response['content'])}」）")
                     noop_streak += 1
                     if noop_streak >= constants.MAX_NOOP_STREAK:
                         return self._pause("noop_streak", noop_streak)

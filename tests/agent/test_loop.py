@@ -26,14 +26,16 @@ from harness.tools import readonly_registry, register_modify_tools, register_out
 class _FakeCompletion:
     """complete() 返回值：text + usage + 可选 tool_calls（tool_calls 协议注入缝）。"""
 
-    def __init__(self, text, usage=None, tool_calls=None):
+    def __init__(self, text, usage=None, tool_calls=None, finish_reason=None):
         self.text = text
         self.usage = usage
         self.tool_calls = tool_calls
+        self.finish_reason = finish_reason
 
 
 class FakeLLM:
-    """顺序吐脚本的假 llm：str = content 协议 JSON；dict 含 tool_calls = 原生 tool_call 协议。"""
+    """顺序吐脚本的假 llm：str = content 协议 JSON；dict 含 tool_calls = 原生 tool_call 协议；
+    dict 含 finish_reason = 同时携带 P55 的结束原因（parse 失败诊断用）。"""
 
     def __init__(self, script, *, usage=None):
         self._script = list(script)
@@ -51,7 +53,11 @@ class FakeLLM:
             raise item
         if isinstance(item, dict) and "tool_calls" in item:
             return _FakeCompletion(text=item.get("content", ""),
-                                   tool_calls=item["tool_calls"], usage=self._usage)
+                                   tool_calls=item["tool_calls"], usage=self._usage,
+                                   finish_reason=item.get("finish_reason"))
+        if isinstance(item, dict):
+            return _FakeCompletion(text=item.get("content", ""), usage=self._usage,
+                                   finish_reason=item.get("finish_reason"))
         return _FakeCompletion(text=item, usage=self._usage)
 
     async def aclose(self):
@@ -618,3 +624,45 @@ def test_acceptance_tool_signatures_reach_the_prompt(store):
     text = "\n".join(lines)
     assert "【收尾前必做】" in text
     assert "editor_mode" in text
+
+
+# ---------- P55：parse 失败观测自带诊断证据（finish_reason + 正文摘要） ----------
+
+
+def test_parse_failure_observation_carries_finish_reason_and_digest(store):
+    """线上「双协议均解析失败」六连发时，events.jsonl 自身必须能区分：
+    finish=length（预算截断，半个 JSON）vs finish=stop（模型散文乱说话）。
+    观测含 finish_reason 与正文摘要，不再只有一句干巴巴的解析失败。"""
+    from harness.run.constants import MAX_NOOP_STREAK
+
+    prose = "抱歉，我刚才的输出格式有误，让我重新整理思路再说一遍。"
+    script = [{"content": prose, "finish_reason": "stop"}] * MAX_NOOP_STREAK
+    loop, _llm, events, _state = make_loop(store, script)
+
+    result = asyncio.run(loop.run())
+
+    assert result.status == "paused"
+    parse_obs = [e for e in events.tail(100) if e["kind"] == "tool_result"
+                 and e["payload"].get("tool") == "parse"
+                 and "双协议" in e["payload"].get("observation", "")]
+    assert len(parse_obs) == MAX_NOOP_STREAK
+    first = parse_obs[0]["payload"]["observation"]
+    assert "finish=stop" in first
+    assert prose[:12] in first                  # 正文摘要：能认出模型在说什么
+
+
+def test_parse_failure_digest_marks_truncation(store):
+    """finish=length 的半个 JSON：观测里明写 finish=length + 截断正文，一眼定症为预算饿死。"""
+    from harness.run.constants import MAX_NOOP_STREAK
+
+    half_json = '{"thought": "应该先建角色卡，然后", "action": "draft_char'
+    script = [{"content": half_json, "finish_reason": "length"}] * MAX_NOOP_STREAK
+    loop, _llm, events, _state = make_loop(store, script)
+
+    result = asyncio.run(loop.run())
+
+    assert result.status == "paused"
+    first = next(e for e in events.tail(100) if e["kind"] == "tool_result"
+                 and e["payload"].get("tool") == "parse")["payload"]["observation"]
+    assert "finish=length" in first
+    assert "draft_char" in first                # 截断处可见

@@ -94,9 +94,14 @@ class CompletionUsage:
 
 @dataclass
 class Completion:
-    """``complete()`` 的非流式结果：正文 + token 用量（响应未带 usage 时为 None）。"""
+    """``complete()`` 的非流式结果：正文 + token 用量（响应未带 usage 时为 None）。
+
+    ``finish_reason``：模型结束原因（"length" = 被 max_tokens 截断）；网关未回 → None。
+    P55：截断但内容非空（半个 JSON）时调用方据此区分「预算截断」vs「模型乱说话」。
+    """
     text: str
     usage: CompletionUsage | None
+    finish_reason: str | None = None
 
 
 @dataclass
@@ -300,7 +305,7 @@ class OpenAICompatClient:
             usage = (CompletionUsage(prompt_tokens=sdk_usage.prompt_tokens,
                                      completion_tokens=sdk_usage.completion_tokens)
                      if sdk_usage is not None else None)
-            return Completion(text=content, usage=usage)
+            return Completion(text=content, usage=usage, finish_reason=finish_reason)
         except Exception as exc:  # noqa: BLE001 - 有意广捕：所有异常先记 llm.log，再按瞬时性分类重抛
             error = exc
             self._reraise(exc)
