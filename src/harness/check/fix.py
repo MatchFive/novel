@@ -35,7 +35,7 @@ from harness.store.frontmatter import FileFormatError
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.text import locate_quote
 from harness.tools.modify import _unified_diff
-from harness.writing.pure import EDIT_LEN_FACTOR, EDIT_LEN_PAD, WRITING_ROUTING
+from harness.writing.pure import EDIT_LEN_FACTOR, EDIT_LEN_PAD, WRITING_ROUTING, resolve_task_model
 
 __all__ = ["fix_chapter", "group_by_chapter", "parse_replacements"]
 
@@ -285,7 +285,7 @@ async def fix_chapter(*, store: ProjectStore, mem, llm, prompts, settings, chapt
                             issues=_issues_block(issues))
     tier, temperature, max_tokens = WRITING_ROUTING["task.check_fix_chapter"]
     provider = llm.provider
-    model = getattr(provider, tier, None) or provider.standard
+    model = resolve_task_model(settings, provider, "task.check_fix_chapter", tier)
 
     # 惰性 import：tools 包顶层会拉全部工具模块，顶层 import 易随编排接入成环
     from harness.tools.base import complete_structured

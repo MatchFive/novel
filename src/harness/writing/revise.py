@@ -65,6 +65,7 @@ from harness.writing.pure import (
     max_chars_rewrite_beat,
     normalize_edges,
     normalize_issues,
+    resolve_task_model,
     splice_with_spans,
 )
 
@@ -75,16 +76,31 @@ log = logging.getLogger("writing.revise")
 # deaify_if_needed 的签名（Task 6 冻结）不含 settings，provider 从最近一次
 # revise_until_converged 调用缓存（管线内两者同章同 provider 紧邻调用）；独立调用时
 # 回退取 client 构造时的 provider（OpenAICompatClient 私有属性，仅作兜底）。
+# P57：缓存扩为 (provider, settings)——写作路由解析需要 settings.writing_provider；
+# settings 缓存缺失 → 门面行为（现状，不炸）。
 _LAST_PROVIDER: list = [None]
+_LAST_SETTINGS: list = [None]
 
 
 class _RoundFailed(Exception):
     """本轮 revise/deaify 的 LLM 调用失败：放弃该轮，收敛循环停用当前最佳稿。。"""
 
 
-def _model(provider, tier: str) -> str:
-    """WRITING_ROUTING 的 tier 属性名 → 模型名；tier 缺失回退 standard（writing.py 同款）。"""
-    return getattr(provider, tier, None) or provider.standard
+def _model(task: str, provider, tier: str) -> str:
+    """P57：任务级模型解析（写作任务走 writing_provider，门面兜底）。
+
+    settings 从 revise_until_converged 缓存取；缓存无 settings（独立调用兜底）
+    → 构造一个 writing_provider="" 的匿名视角 → 行为与改动前面门逐字一致。
+    """
+    settings = _LAST_SETTINGS[0]
+    if settings is None:
+        from typing import ClassVar
+
+        class _Facade:
+            writing_provider: ClassVar[str] = ""
+            providers: ClassVar[dict] = {}
+        return resolve_task_model(_Facade(), provider, task, tier)  # type: ignore[arg-type]
+    return resolve_task_model(settings, provider, task, tier)
 
 
 def _system(prompts: PromptLoader) -> str:
@@ -209,7 +225,7 @@ async def _rewrite_beat(*, provider, llm, prompts, emit, doc, materials,
         "task.draft_rewrite_beat",
         **build_rewrite_beat_vars(materials, beat_text, prev_text, next_text, issues))
     text, use, reason = await stream_collected(
-        llm, model=_model(provider, tier), temperature=temp, max_tokens=mt,
+        llm, model=_model("task.draft_rewrite_beat", provider, tier), temperature=temp, max_tokens=mt,
         system=_system(prompts), prompt=prompt,
         max_chars=max_chars_rewrite_beat(len(beat_text)))
     if meter is not None:
@@ -311,7 +327,7 @@ async def _revise_whole(*, provider, llm, prompts, doc, materials,
         "task.draft_revise",
         **build_revise_vars(materials, issues, detect(text), text))
     new, use, reason = await stream_collected(
-        llm, model=_model(provider, tier), temperature=temp, max_tokens=mt,
+        llm, model=_model("task.draft_revise", provider, tier), temperature=temp, max_tokens=mt,
         system=_system(prompts), prompt=prompt, max_chars=None)
     if meter is not None:
         meter.add(use)   # usage 入账
@@ -345,7 +361,7 @@ async def _recheck(*, provider, llm, prompts, doc, materials, text: str,
     prompt = prompts.render("task.draft_review",
                             **build_review_vars(materials, doc.seq, text))
     data, use, reason = await complete_structured(
-        llm, model=_model(provider, tier), temperature=temp, max_tokens=mt,
+        llm, model=_model("task.draft_review", provider, tier), temperature=temp, max_tokens=mt,
         prompt=prompt, extract=_extract_obj)
     if meter is not None:
         meter.add(use)   # usage 入账
@@ -425,6 +441,7 @@ async def revise_until_converged(*, store: ProjectStore, llm: OpenAICompatClient
     if provider is None or not blocking:
         return body, spans, 0, blocking, issues
     _LAST_PROVIDER[0] = provider
+    _LAST_SETTINGS[0] = settings  # P57：deaify 的 writing_provider 解析取这里
 
     best_body, best_spans = body, spans
     best_blocking: list[dict] = list(blocking)
@@ -566,7 +583,7 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         prompt = prompts.render("task.draft_deaify_edits",
                                 **build_deaify_edits_vars(brief, style_guide=style_guide))
         data, use, reason = await complete_structured(
-            llm, model=_model(provider, tier), temperature=temp,
+            llm, model=_model("task.draft_deaify_edits", provider, tier), temperature=temp,
             max_tokens=max(mt, resolve_max_tokens(len(prompt))),  # P46 纪律：思考与正文同吃预算
             prompt=prompt, extract=_extract_obj)
         if meter is not None:
@@ -602,7 +619,7 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         prompt = prompts.render("task.draft_deaify",
                                 **build_deaify_vars(hits, best_text, style_guide=style_guide))
         text, use, reason = await stream_collected(
-            llm, model=_model(provider, tier), temperature=temp,
+            llm, model=_model("task.draft_deaify", provider, tier), temperature=temp,
             max_tokens=max(mt, resolve_max_tokens(len(prompt))),  # P46 纪律：思考与正文同吃预算
             system=_system(prompts), prompt=prompt,
             max_chars=max_chars_deaify(len(best_text)))

@@ -119,6 +119,7 @@ from harness.writing.pure import (
     most_over_budget_beat,
     normalize_edges,
     normalize_issues,
+    resolve_task_model,
     splice_with_spans,
     trim_to_sentence_end,
 )
@@ -496,7 +497,7 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
         pass
     budgets = beat_word_budgets(target, beats)
     tier, temp, mt = WRITING_ROUTING["task.draft_continue"]
-    model = _tier_model(provider, tier)
+    model = resolve_task_model(settings, provider, "task.draft_continue", tier)
     text = ""
     spans: list[list[int]] = []
     progress = {"beat": 0}

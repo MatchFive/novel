@@ -84,6 +84,9 @@ class Settings:
     # 档位 → provider 名映射（2026-11-25 用户拍板）：三档可各自配 provider；
     # 缺档由 resolve_tier_providers 回落 default_provider。
     tier_provider: dict[str, str] = field(default_factory=dict)
+    # P57：写作类任务（draft_*/check_fix_chapter）专用 provider 名；"" = 全走门面（现状）。
+    # 解析点 resolve_task_model：写了但 providers 无此键 → ValueError 点名（fail loud）。
+    writing_provider: str = ""
 
 
 def _read_toml(path: Path) -> dict:
@@ -136,7 +139,16 @@ def load_settings(
         web_verify=merged.get("web_verify", _DEFAULT_WEB_VERIFY),
         search=search,
         tier_provider=_load_tier_provider(merged),
+        writing_provider=_load_writing_provider(merged),
     )
+
+
+def _load_writing_provider(merged: dict) -> str:
+    """P57：writing_provider 校验：顶层字符串键，缺省 ""。"""
+    raw = merged.get("writing_provider", "")
+    if not isinstance(raw, str):
+        raise TypeError("writing_provider 必须是 provider 名字符串")
+    return raw
 
 
 def _load_mcp_servers(raw_search: dict) -> list[McpServerConfig]:

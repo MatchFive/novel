@@ -9,7 +9,12 @@ LLM/DB/流式耦合后收口于此，供后续任务拼提示词与工具。**�
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from harness.text import as_list, as_text, collapse_repeats, locate_quote, strip_edges
+
+if TYPE_CHECKING:  # 仅类型：运行期不引 config（保持纯函数层零 I/O 依赖方向）
+    from harness.config import ProviderConfig, Settings
 
 __all__ = [
     "BEAT_MIN_WORDS",
@@ -483,3 +488,35 @@ WRITING_ROUTING: dict[str, tuple[str, float, int]] = {
     "task.check_fix_chapter": ("standard", 0.3, 4096),
     "task.task_intake": ("standard", 0.3, 2048),
 }
+
+#: P57：写作类任务集——这些任务产出/改写正文，writing_provider 配置后走该 provider。
+#: 审核链（draft_review/draft_flavor_scan/auto_*）与规划链不在其列，保持门面 provider。
+#: check_fix_chapter 计入：它产出替换正文，留在 MiniMax 会把 deepseek 文声改回机器腔（裁决）。
+WRITING_PROVIDER_TASKS: frozenset[str] = frozenset({
+    "task.draft_continue",
+    "task.draft_revise",
+    "task.draft_rewrite_beat",
+    "task.draft_deaify",
+    "task.draft_deaify_edits",
+    "task.check_fix_chapter",
+})
+
+
+def resolve_task_model(settings: Settings, provider: ProviderConfig,
+                       task: str, tier: str) -> str:
+    """P57 任务级模型解析：写作类任务且 writing_provider 已配置 → 该 provider 的
+    tier 模型名（模型名→端点路由由 OpenAICompatClient._routes 完成，调用点零改动）。
+
+    - writing_provider 非空但 providers 无此键 → ValueError 点名（fail loud）
+    - 其余（非写作任务 / 未配置）→ 门面 provider 行为（getattr(tier) 回退 standard）
+    """
+    name = getattr(settings, "writing_provider", "") or ""
+    if task in WRITING_PROVIDER_TASKS and name:
+        cfg = settings.providers.get(name)
+        if cfg is None:
+            raise ValueError(
+                f"writing_provider={name!r} 不在 providers 里"
+                f"（~/.harness/config.toml；已配置 providers: "
+                f"{', '.join(sorted(settings.providers)) or '（空）'}）")
+        return getattr(cfg, tier, None) or cfg.standard
+    return getattr(provider, tier, None) or provider.standard
