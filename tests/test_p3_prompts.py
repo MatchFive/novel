@@ -104,3 +104,13 @@ def test_writing_routing_pinned():
 def test_routing_header_verbatim(loader, key):
     first_line = loader.get(key).splitlines()[0]
     assert first_line == ROUTING_HEADER[key]
+
+
+def test_draft_continue_p57_human_voice_sections(loader):
+    """P57：draft_continue 固化幽默战术 + 用词规范两节（F3 实验配方）。"""
+    text = loader.get("task.draft_continue")
+    assert "【幽默战术" in text
+    assert "【用词规范" in text
+    # 用词规范必须点名禁用的文艺缩略名词（旧痕/痕迹/眸光/气息）
+    for banned in ("旧痕", "痕迹", "眸光", "气息"):
+        assert banned in text

@@ -107,3 +107,10 @@ def test_no_negative_admonition_section(loader, key):
 def test_routing_header_verbatim(loader, key):
     first_line = loader.get(key).splitlines()[0]
     assert first_line == ROUTING_HEADER[key]
+
+
+def test_chapter_beats_p57_humor_unleashed(loader):
+    """P57：chapter_beats 放开「不得自创梗」——细纲师允许且鼓励埋梗/设计吐槽点
+    （正文幽默的原料在细纲层生产；event 仍不写心理因果论证）。"""
+    t = loader.get("task.chapter_beats")
+    assert "允许细纲师在情节基调内设计吐槽/玩梗点" in t
