@@ -67,6 +67,12 @@ export interface PlotBlock {
   status: string;
   summary?: string;
   content?: string;
+  /** 拍级细纲原始文本（章N｜…逐行）；P56 大纲视图渲染「章节细纲」 */
+  beats?: string;
+  /** 爽点拍原始 JSON 文本（对象或数组）；解析失败前端按原文展示 */
+  gags?: string;
+  conflict?: string;
+  resolution?: string;
   [key: string]: unknown;
 }
 

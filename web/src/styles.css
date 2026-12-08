@@ -524,6 +524,67 @@ h4 {
   color: #55555f;
 }
 
+/* P56：情节块的细纲/爽点拍渲染 */
+.plot-kv {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: #55555f;
+}
+
+.plot-kv p {
+  margin: 2px 0;
+}
+
+.plot-kv-key {
+  display: inline-block;
+  min-width: 2.5em;
+  margin-right: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.plot-beats,
+.plot-gags {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-left: 3px solid var(--border);
+  background: rgba(127, 127, 127, 0.05);
+}
+
+.plot-beats h5,
+.plot-gags h5 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.beat-line {
+  margin: 3px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.gag-block {
+  margin: 6px 0 0;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.gag-block:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.gag-head {
+  margin: 0 0 2px;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
 /* ---------------------------------------------------------------- 正文（两栏 + 阅读区） */
 
 .prose-view {
