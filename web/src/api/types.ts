@@ -128,9 +128,28 @@ export interface CastMember {
   share: number;
 }
 
+/** 角色卡 profile 六键（characters.PROFILE_KEYS 同形；缺键由后端规整补 ""）。 */
+export interface CharacterCardProfile {
+  background: string;
+  ability: string;
+  personality: string;
+  motivation: string;
+  speech_style: string;
+  appearance: string;
+}
+
+/** 角色卡（list_characters 的 meta dict 子集；只钉 profile 契约，其余键透传）。 */
+export interface CharacterCard {
+  name: string;
+  role_type?: string;
+  aliases?: string[];
+  profile: CharacterCardProfile;
+  [key: string]: unknown;
+}
+
 export interface CastMemberWithCard extends CastMember {
-  /** 角色卡（list_characters 的 meta dict）；无卡 → null。 */
-  card: Record<string, unknown> | null;
+  /** 角色卡；无卡 → null（渲染侧须守卫）。 */
+  card: CharacterCard | null;
   /** 记忆库角色现状（state.characters 条目：realm/location/affiliation/notes…）；无 → null。 */
   memory: Record<string, unknown> | null;
 }

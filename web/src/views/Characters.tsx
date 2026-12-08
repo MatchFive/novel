@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGet } from "../api/client";
-import type { CastMember, CastMemberWithCard, CharactersResponse } from "../api/types";
+import type { CastMember, CastMemberWithCard, CharacterCardProfile, CharactersResponse } from "../api/types";
 import { CharacterDraftDialog } from "../components/CharacterDraftDialog";
 import { ViewError } from "../components/ViewError";
 import { useSession } from "../state/session";
@@ -120,16 +120,19 @@ function MemberCard({ member, onDraft }: { member: CastMemberWithCard; onDraft: 
           </button>
         </div>
       )}
-      {member.card && (
-        <details className="card-detail">
-          <summary>角色卡</summary>
-          {Object.entries(member.card).map(([k, v]) => (
-            <div key={k} className="kv">
-              <span className="kv-key">{k}</span>
-              <span className="kv-value">{typeof v === "string" ? v : JSON.stringify(v)}</span>
-            </div>
-          ))}
-        </details>
+      {member.card?.profile && (
+        <div className="profile-block">
+          {PROFILE_LABELS.map(({ key, label }) => {
+            const value = member.card?.profile?.[key];
+            if (!value) return null;
+            return (
+              <div key={key} className="kv">
+                <span className="kv-key">{label}</span>
+                <span className="kv-value">{value}</span>
+              </div>
+            );
+          })}
+        </div>
       )}
       {member.memory && (
         <details className="card-detail" open>
@@ -151,6 +154,16 @@ function MemberCard({ member, onDraft }: { member: CastMemberWithCard; onDraft: 
     </div>
   );
 }
+
+/** 角色卡 profile 六字段展示标签（characters.PROFILE_KEYS 同序）。 */
+const PROFILE_LABELS: { key: keyof CharacterCardProfile; label: string }[] = [
+  { key: "background", label: "背景故事" },
+  { key: "ability", label: "能力" },
+  { key: "personality", label: "性格" },
+  { key: "motivation", label: "动机" },
+  { key: "speech_style", label: "说话风格" },
+  { key: "appearance", label: "外貌" },
+];
 
 /** 记忆库 state.characters 条目的展示标签（readers.py 投影的原文键）。 */
 const MEMORY_LABELS: Record<string, string> = {

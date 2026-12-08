@@ -491,6 +491,15 @@ h4 {
   font-size: 13px;
 }
 
+/* P57 Task 5：角色卡 profile 六字段区块（背景故事/能力/性格/动机/说话风格/外貌） */
+.profile-block {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
 /* ---------------------------------------------------------------- 大纲 */
 
 .plot-block {
