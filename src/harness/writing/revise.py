@@ -581,7 +581,8 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         brief = flavor_brief(best_text, targets)
         tier, temp, mt = WRITING_ROUTING["task.draft_deaify_edits"]
         prompt = prompts.render("task.draft_deaify_edits",
-                                **build_deaify_edits_vars(brief, style_guide=style_guide))
+                                **build_deaify_edits_vars(brief, style_guide=style_guide,
+                                                          store=store))
         data, use, reason = await complete_structured(
             llm, model=_model("task.draft_deaify_edits", provider, tier), temperature=temp,
             max_tokens=max(mt, resolve_max_tokens(len(prompt))),  # P46 纪律：思考与正文同吃预算
@@ -617,7 +618,8 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         hits = detect(best_text)
         tier, temp, mt = WRITING_ROUTING["task.draft_deaify"]
         prompt = prompts.render("task.draft_deaify",
-                                **build_deaify_vars(hits, best_text, style_guide=style_guide))
+                                **build_deaify_vars(hits, best_text, style_guide=style_guide,
+                                                    store=store))
         text, use, reason = await stream_collected(
             llm, model=_model("task.draft_deaify", provider, tier), temperature=temp,
             max_tokens=max(mt, resolve_max_tokens(len(prompt))),  # P46 纪律：思考与正文同吃预算

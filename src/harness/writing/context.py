@@ -715,8 +715,10 @@ def build_draft_context(store: ProjectStore, chapter_doc: ChapterDoc, plot: dict
     # 时 break 会跳过 task，本实现把 task 提出循环强制保留，修正该顺序缺陷）。
     kept.append(("task", task_block))
 
+    # P57：style_sample 非空 → user 内容首部插样本块；空 → 字节级不变（_fmt 空内容返 "" 被过滤）
+    sample_block = _fmt("【文风样本】", project_style_sample(store))
     # 最终组装:core 必须在内(seed 320-323 修复:core 只参与预算计算会让细纲根本没注入)
-    user = "\n\n".join(t for t in ([t for _, t in core] + [t for _, t in kept]) if t)
+    user = "\n\n".join(t for t in ([sample_block] + [t for _, t in core] + [t for _, t in kept]) if t)
     materials = {
         "world_entries": world_sel,
         "cast_cards": cast_sel,
@@ -796,27 +798,51 @@ def build_rewrite_beat_vars(materials: dict, beat_text: str, prev_text: str,
     }
 
 
-def build_deaify_vars(flavor_hits, draft: str, *, style_guide: str = "") -> dict:
+#: P57：style_sample 单文件上限（字符数）。超出截头并注明——样本是文风锚不是语料库，
+#: 不允许多吃提示词预算。
+STYLE_SAMPLE_MAX_CHARS = 20000
+
+
+def project_style_sample(store: ProjectStore) -> str:
+    """项目级 ``.harness/style_sample.txt`` 正文（无则空串）。
+
+    用户钦定的文风样本（如诸天流吐槽文节选）——draft 与 deaify 两链的模仿锚。
+    超出 :data:`STYLE_SAMPLE_MAX_CHARS` 截头并插「…[截断]」注明。
+    """
+    path = store.root / ".harness" / "style_sample.txt"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if len(text) <= STYLE_SAMPLE_MAX_CHARS:
+        return text
+    return text[:STYLE_SAMPLE_MAX_CHARS] + "\n…[截断]…"
+
+
+def build_deaify_vars(flavor_hits, draft: str, *, style_guide: str = "",
+                      store: ProjectStore | None = None) -> dict:
     """task.draft_deaify 变量组装：风格指南（项目级 style skill，缺省空串）+ 命中清单 + 正文。
 
     ``style_guide`` 为可选关键字——不传时行为与从前逐字相同（空串）。
-    ``style_sample`` 恒 ""（本地无粘贴样本链，设计 §2.6 明文可选）。
+    P57：``store`` 给了 → style_sample 取项目级样本文件；缺省 None → ""（现状）。
     """
     return {
         "style_guide": style_guide or "",
-        "style_sample": "",  # 风格样本链（设计 §2.6 可选，本期不做）
+        "style_sample": project_style_sample(store) if store is not None else "",
         "flavor_hits": _flavor_hits_text(flavor_hits),
         "draft": draft or "",
     }
 
 
-def build_deaify_edits_vars(targets_brief: str, *, style_guide: str = "") -> dict:
+def build_deaify_edits_vars(targets_brief: str, *, style_guide: str = "",
+                            store: ProjectStore | None = None) -> dict:
     """task.draft_deaify_edits 变量组装：定点目标清单(flavor_brief 产物) + 风格指南。
 
     ``style_guide`` 为可选关键字——不传时行为与从前逐字相同（空串）。
+    P57：``store`` 给了 → style_sample 取项目级样本文件；缺省 None → ""（现状）。
     """
     return {
         "style_guide": style_guide or "",
-        "style_sample": "",  # 风格样本链（设计 §2.6 可选，本期不做）
+        "style_sample": project_style_sample(store) if store is not None else "",
         "targets": targets_brief or "",
     }
