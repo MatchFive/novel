@@ -493,6 +493,8 @@ WRITING_ROUTING: dict[str, tuple[str, float, int]] = {
 #: 审核链（draft_review/draft_flavor_scan/auto_*）与规划链不在其列，保持门面 provider。
 #: check_fix_chapter 计入：它产出替换正文，留在 MiniMax 会把 deepseek 文声改回机器腔（裁决）。
 #: chapter_beats 计入（P57 增补，用户拍板）：细纲与正文关联性最大，拆细纲同走 writing_provider。
+#: auto_character_create/cast 计入（P57 增补，生产实锤）：M4 pro 在重 requirement 下连续
+#: 超时/截断（2026-12-09 -3 新书规划 draft_character 三连败），卡司起草与正文同模型。
 WRITING_PROVIDER_TASKS: frozenset[str] = frozenset({
     "task.draft_continue",
     "task.draft_revise",
@@ -501,6 +503,8 @@ WRITING_PROVIDER_TASKS: frozenset[str] = frozenset({
     "task.draft_deaify_edits",
     "task.check_fix_chapter",
     "task.chapter_beats",
+    "task.auto_character_create",
+    "task.auto_character_cast",
 })
 
 

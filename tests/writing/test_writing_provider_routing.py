@@ -27,7 +27,8 @@ class TestWritingProviderTasks:
         assert WRITING_PROVIDER_TASKS == frozenset({
             "task.draft_continue", "task.draft_revise", "task.draft_rewrite_beat",
             "task.draft_deaify", "task.draft_deaify_edits", "task.check_fix_chapter",
-            "task.chapter_beats"})  # P57 增补：拆细纲与正文同模型（用户拍板）
+            "task.chapter_beats",  # P57 增补：拆细纲与正文同模型（用户拍板）
+            "task.auto_character_create", "task.auto_character_cast"})  # P57 增补：M4 pro 三连败实锤
 
     def test_review_and_scan_not_in_set(self):
         from harness.writing.pure import WRITING_PROVIDER_TASKS
@@ -74,6 +75,19 @@ class TestResolveTaskModel:
         # 未设置 → 保持门面（规划链现状）
         assert resolve_task_model(_settings(""), facade, "task.chapter_beats", "standard") \
             == "MiniMax-M3"
+
+    def test_character_drafting_follows_writing_provider(self):
+        """P57 增补（生产实锤）：卡司起草 M4 pro 重 requirement 下三连败
+        （超时/截断），auto_character_create/cast 同走 writing_provider。"""
+        from harness.writing.pure import resolve_task_model
+        settings = _settings("deepseek")
+        facade = settings.providers["minimax"]
+        assert resolve_task_model(settings, facade, "task.auto_character_create", "pro") \
+            == "deepseek-flash-pro"
+        assert resolve_task_model(settings, facade, "task.auto_character_cast", "pro") \
+            == "deepseek-flash-pro"
+        assert resolve_task_model(_settings(""), facade, "task.auto_character_create", "pro") \
+            == "MiniMax-M3-pro"
 
     def test_tier_missing_falls_to_provider_standard(self):
         from harness.writing.pure import resolve_task_model

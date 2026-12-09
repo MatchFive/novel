@@ -35,6 +35,7 @@ from harness.skills import character_skill_injection
 from harness.store.frontmatter import FileFormatError
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.tools.base import complete_structured, extract_json
+from harness.writing.pure import resolve_task_model  # P57：卡司起草走 writing_provider
 
 __all__ = [
     "BEAT_SHARE_THRESHOLD",
@@ -398,15 +399,16 @@ async def draft_character_card(*, store: ProjectStore, llm: OpenAICompatClient,
                                role_type: str, requirement: str = "") -> dict:
     """渲染 task.auto_character_create → complete_structured → 规整成钉死 schema 的卡 dict。
 
-    - ``settings`` 预留（路由按模板首行头 pro/0.5/8192 钉死，WRITING_ROUTING 不加键——
-      P10 契约测试钉死路由表键数 19）；缺的变量/重试阶梯全在 tools/base。
+    - ``settings`` 参与路由（P57 增补，生产实锤修）：task.auto_character_create 已入
+      WRITING_PROVIDER_TASKS——writing_provider 设置时起草卡走同模型（deepseek-flash），
+      M4 pro 在重 requirement 下连续超时/截断（2026-12-09 -3 新书规划三连败实锤）。
+      缺的变量/重试阶梯全在 tools/base。
     - 非法 ``role_type``（非 ROLE_GUIDES 四键）/ 空 ``name`` → ValueError（响亮失败，
       不渲染、不调 LLM）；LLM 侧失败 → :class:`CharacterDraftError`（带分类串）。
     - 规整口径逐字：缺键补 ""、profile 强制 dict（防模型回字符串）、name 强制入参名
       （模型不得改名）、aliases 强制 list[str]——下游 _cast_text/cast_roster
       硬依赖此形状（§4.6.2）。
     """
-    del settings   # 路由钉死（模板首行头）；参数保留为调用契约的一部分
     name = str(name or "").strip()
     role_type = str(role_type or "").strip()
     if not name:
@@ -427,7 +429,9 @@ async def draft_character_card(*, store: ProjectStore, llm: OpenAICompatClient,
         + character_skill_injection(store.root, role_type,
                                     f"{name} {requirement or ''}")
     data, usage, reason = await complete_structured(
-        llm, model=llm.provider.pro, temperature=0.5,
+        llm, model=resolve_task_model(settings, llm.provider,
+                                      "task.auto_character_create", "pro"),
+        temperature=0.5,
         max_tokens=max(8192, resolve_max_tokens(len(prompt))),  # P54：思考与正文同吃预算
         prompt=prompt, extract=_first_dict)
     if not isinstance(data, dict):
@@ -466,13 +470,13 @@ async def plan_cast(*, store: ProjectStore, llm: OpenAICompatClient,
                     prompts: PromptLoader, settings) -> tuple[list[dict], object | None]:
     """渲染 task.auto_character_cast → complete_structured → 校验过的名册（去重保序）。
 
-    - ``settings`` 预留（路由按模板首行头 pro/0.5/4096 钉死，同 draft_character_card
-      的惯例——WRITING_ROUTING 不加键）；模板里告知模型主角剩余名额
+    - ``settings`` 参与路由（P57 增补）：task.auto_character_cast 同入
+      WRITING_PROVIDER_TASKS（与 auto_character_create 同根因——M4 pro 重 prompt 超时/
+      截断生产实锤）；模板里告知模型主角剩余名额
       （= MAX_PROTAGONISTS − 既有 protagonist 数），超额由工具层降级兑现。
     - 解析失败/空名册 → :class:`CastPlanError`（分类串同 CharacterDraftError 词表，
       工具层拼进「失败（…）」观测，loop 分类器据此判 failed/transient）。
     """
-    del settings   # 路由钉死（模板首行头）；参数保留为调用契约的一部分
     existing = store.list_characters()
     protagonist_slots = max(0, MAX_PROTAGONISTS
                             - sum(1 for c in existing if c.get("role_type") == "protagonist"))
@@ -483,7 +487,9 @@ async def plan_cast(*, store: ProjectStore, llm: OpenAICompatClient,
         existing_characters=_existing_characters_text(store),
         protagonist_slots=str(protagonist_slots))
     data, usage, reason = await complete_structured(
-        llm, model=llm.provider.pro, temperature=0.5,
+        llm, model=resolve_task_model(settings, llm.provider,
+                                      "task.auto_character_cast", "pro"),
+        temperature=0.5,
         max_tokens=max(4096, resolve_max_tokens(len(prompt))),  # P54：思考与正文同吃预算
         prompt=prompt, extract=_roster_entries)
     if not isinstance(data, list):
