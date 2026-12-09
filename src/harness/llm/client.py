@@ -156,11 +156,16 @@ class OpenAICompatClient:
 
     def __init__(self, provider: ProviderConfig, *,
                  tier_providers: dict[str, ProviderConfig] | None = None,
+                 extra_providers: list[ProviderConfig] | None = None,
                  http_client: httpx.AsyncClient | None = None,
                  log_path: Path | None = None) -> None:
         # tier_providers（2026-11-25 用户拍板：三档各自配 provider）：模型名 → 端点路由表。
         # 同名模型冲突时后写覆盖（档位序 lite→standard→pro）；各档位独立 AsyncOpenAI
         # **只在未注入 http_client 时**惰性创建——注入模式（测试/共享连接池）统一走主 client。
+        # extra_providers（P57 增补）：全量 providers 的模型名也进路由表（setdefault——
+        # tier_providers 映射优先）。修 2026-12-09 生产实锤：tier_provider 全档指 minimax
+        # 时 _routes 只有 MiniMax 模型名，writing_provider 切出的 deepseek-flash 未命中
+        # → 回落主 client（MiniMax 端点）→ 400 unknown model，写作链从未真正到过 deepseek。
         self._routes: dict[str, ProviderConfig] = {}
         self._extra: dict[int, AsyncOpenAI] = {}   # id(cfg) → 惰性分端点 client
         if tier_providers:
@@ -179,6 +184,11 @@ class OpenAICompatClient:
                 standard=tier_providers.get("standard", primary).standard,
                 pro=tier_providers.get("pro", primary).pro,
             )
+        if extra_providers:
+            for cfg in extra_providers:
+                for name in (cfg.lite, cfg.standard, cfg.pro):
+                    if name:
+                        self._routes.setdefault(name, cfg)
         self._provider = provider
         self._log_path = Path(log_path) if log_path is not None else None
         self._shared = http_client is not None

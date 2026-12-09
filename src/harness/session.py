@@ -115,7 +115,11 @@ class RunSession:
 
         # 三档各自配 provider（2026-11-25 用户拍板）：tier_provider 缺档回落
         # default_provider；配置写错 → resolve 抛 ValueError 点名缺失（fail loud）。
-        llm = OpenAICompatClient(provider, tier_providers=resolve_tier_providers(self.settings))
+        # extra_providers=P57 增补：全量 providers 模型名入路由表——否则 tier_provider
+        # 全档指 minimax 时 writing_provider 切出的模型名未命中路由，请求会打到
+        # MiniMax 端点吃 400 unknown model（2026-12-09 生产实锤）。
+        llm = OpenAICompatClient(provider, tier_providers=resolve_tier_providers(self.settings),
+                                 extra_providers=list(self.settings.providers.values()))
         prompts = PromptLoader(project_root=self.store.root)
         # 审批的文件模式落**项目根**（与 /answer 写 pending.answer 的位置一致，P14）
         ui = self.approval_ui()

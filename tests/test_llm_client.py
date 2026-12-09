@@ -270,6 +270,30 @@ def test_tier_providers_route_models_to_own_endpoint():
         asyncio.run(llm.aclose())
 
 
+def test_extra_providers_fill_routes_tier_mapping_wins():
+    """P57：extra_providers 把全量 providers 的模型名补进路由表——tier_provider 全档
+    指 minimax 时，writing_provider 切出的别家模型名也能命中自家端点（2026-12-09
+    生产实锤：deepseek-flash 未命中路由打到 MiniMax 端点吃 400 unknown model）。
+    同名冲突时 tier_providers 映射优先（setdefault）。"""
+    a, b = _tier_cfgs()
+    c = ProviderConfig(base_url="https://api.c.test/v1", api_key="k",
+                       lite="c-lite", standard="deepseek-flash", pro="c-pro")
+    llm = OpenAICompatClient(a, tier_providers={"lite": a, "standard": a, "pro": b},
+                             extra_providers=[c])
+    try:
+        c_ds = llm._client_for("deepseek-flash")
+        assert "api.c.test" in str(c_ds.base_url)      # 命中 C 端点，不再回落主 client
+        # tier 映射优先：把 c.standard 改成与 b.pro 同名 → 仍走 B
+        c2 = type(c)(base_url="https://api.c.test/v1", api_key="k",
+                     lite="c-lite", standard="b-pro", pro="c-pro")
+        llm2 = OpenAICompatClient(a, tier_providers={"lite": a, "standard": a, "pro": b},
+                                  extra_providers=[c2])
+        assert "api.b.test" in str(llm2._client_for("b-pro").base_url)
+        asyncio.run(llm2.aclose())
+    finally:
+        asyncio.run(llm.aclose())
+
+
 def test_tier_providers_shared_injected_client_never_reroutes():
     """注入 http_client（测试/共享连接池）模式：路由不炸、始终用主 client。"""
     a, b = _tier_cfgs()
