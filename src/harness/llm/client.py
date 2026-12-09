@@ -202,9 +202,21 @@ class OpenAICompatClient:
 
     def _client_for(self, model: str) -> AsyncOpenAI:
         """按模型名取 AsyncOpenAI 实例：映射表命中且未注入共享 client → 该端点的
-        独立 client（惰性建、复用）；否则主 client。"""
+        独立 client（惰性建、复用）；注入共享 client（测试/共享池）→ 主 client。
+
+        未命中**响亮失败**（2026-12-10 用户裁定）：禁止静默回落主端点——回落曾把
+        「模型未注册路由表」包装成对端网关 400（排查误导），且主端点若恰好同名可用
+        会无声用错模型出文、日志不可见。未注册 = 配置/代码错误，第一次调用即暴露。
+        """
         cfg = self._routes.get(model)
-        if cfg is None or self._shared:
+        if cfg is None:
+            if self._shared:
+                return self._client
+            registered = sorted(n for n in self._routes if n)
+            raise LLMError(
+                f"模型 {model!r} 未在任何 provider 注册，路由拒绝静默回落主端点"
+                f"（已注册：{'/'.join(registered) or '（空表）'}）")
+        if self._shared:
             return self._client
         key = id(cfg)
         client = self._extra.get(key)

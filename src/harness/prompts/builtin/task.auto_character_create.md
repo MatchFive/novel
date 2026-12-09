@@ -3,8 +3,8 @@
   Task 16：移植自 web_dream prompts.json 键 task.auto_character_create（seed 底本逐字摘录）。
   裁剪：去掉 seed 的 research 联网核查召回段、去掉教程库检索句（本地无 DB/教程库召回）；
   新增 name 变量（本地契约：起草确认卡先定名，模型照此名写卡、不得改名）；
-  输出契约段钉死 §4.6.2 草稿 schema（name/role_type/aliases/profile 六键/arc.stages，
-  与 Task 17 draft 输出 / Task 18 PUT body 同形）。
+  输出契约段钉死 §4.6.2 草稿 schema（name/role_type/aliases/profile 十键（P57-14 扩
+  gender/age/identity/origin）/arc.stages，与 Task 17 draft 输出 / Task 18 PUT body 同形）。
   输入变量（Task 17 渲染时逐字提供，多一个少一个都违约）：
     {{project_info}} —— 项目与任务简报（含需求/限制/承接的上一个任务；人设严格据此）。
     {{world_entries}} —— 世界观要点（术语逐字沿用，不得另起别名）。
@@ -49,4 +49,4 @@
 - 至少给一个「让人记住他」的具体钩子（标志性手艺、独有的处事准则、口头禅式的行为）。
 - **术语必须与世界观逐字一致**：主角的能力/金手指、大陆名、等级名、神灵名等**一律沿用【世界观要点】里已有的名称**，不得另起别名或近义名（真实事故：同一个金手指被写成「文明之卷/火种中枢/稼穑图谱」等多个名字，员工为对齐命名反复改卡直至死循环）。
 【硬约束·主角上限 2】最多两位主角：若【既有角色】里**已有两位主角(protagonist)**，**不得再新建主角**——把本需求改写为配角/退回空卡（name 留空即可）。双穿越/双主线**可以**有第二位主角，但必须是**不同的独立人物**，不要把它写成既有主角的别名或同一人。
-【输出格式】严格 JSON：**单个角色对象**（不要再包一层 characters 数组；字段与 §4.6.2 草稿 schema 同形，不得增减键）：{"name": "{{name}}", "role_type": "{{role_type}}", "aliases": ["别名，没有就空数组"], "profile": {"personality": "性格", "motivation": "动机", "background": "背景", "appearance": "外貌", "speech_style": "说话方式（含 2~3 句该角色的示范台词，直接给原话，不要只描述他怎么说）", "ability": "能力/金手指（不适用可空）"}, "arc": {"stages": [{"from_chapter": 1, "to_chapter": 18, "label": "阶段名", "age": "年龄（可空）", "profile": {"ability": "只覆盖变化的字段"}}]}}
+【输出格式】严格 JSON：**单个角色对象**（不要再包一层 characters 数组；字段与 §4.6.2 草稿 schema 同形，不得增减键）：{"name": "{{name}}", "role_type": "{{role_type}}", "aliases": ["别名，没有就空数组"], "profile": {"gender": "性别", "age": "年龄（含穿越/变形前后口径，如『蓝星30岁穿越后肉身约20岁』）", "identity": "当前公开身份（谁、什么地位、以什么名义活动）", "origin": "出身（家庭/来路/成长环境）", "personality": "性格", "motivation": "动机", "background": "背景经历", "appearance": "外貌", "speech_style": "说话方式（含 2~3 句该角色的示范台词，直接给原话，不要只描述他怎么说）", "ability": "能力/金手指（不适用可空）"}, "arc": {"stages": [{"from_chapter": 1, "to_chapter": 18, "label": "阶段名", "age": "年龄（可空）", "profile": {"ability": "只覆盖变化的字段"}}]}}

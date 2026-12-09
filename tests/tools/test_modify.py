@@ -161,6 +161,180 @@ def test_edit_by_command_rejects_illegal_skill_name(store, make_llm):
     assert "skill 路径必须是 .harness/skills/<name>/SKILL.md" in obs2
 
 
+def test_edit_by_command_character_target_injects_char_skill(store, make_llm):
+    """P57-14：角色类目标注入 char-* skill——兜底通道与正规建卡通道同方法论契约。
+
+    2026-12-09 -3 事故：draft_character 被上游错误阻塞后 agent 改走 edit_by_command
+    写卡，该通道原本只吃 task 名注入、不吃 char-* 角色路由 → 17 张卡全部缺维度。
+    """
+    skill_dir = store.root / ".harness" / "skills" / "char-protagonist"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: char-protagonist\n---\n\n主角五要素：姓名/性别/年龄/外貌/出身/身份\n",
+        encoding="utf-8")
+    edits = json.dumps([{"path": "characters/新角色.md",
+                         "content": ("---\nname: 新角色\nrole_type: protagonist\n---\n\n"
+                                     "# 新角色\n\n性别：男。年龄：十七。身份：铁匠铺学徒。"
+                                     "出身：城南棚户。\n")}],
+                       ensure_ascii=False)
+    llm, calls = make_llm([edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    reg.execute("edit_by_command",
+                {"instruction": "为主角新建角色卡，写入 characters/新角色.md"},
+                allowed=frozenset({"edit_by_command"}))
+    assert "【技能：char-protagonist】" in calls[0]["messages"][-1]["content"]
+
+
+def test_edit_by_command_non_character_target_no_char_skill(store, make_llm):
+    """非角色目标（world.md）→ char-* 技能块不进提示词（零变化纪律）。"""
+    skill_dir = store.root / ".harness" / "skills" / "char-protagonist"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# char-protagonist\n", encoding="utf-8")
+    edits = json.dumps([{"path": "world.md", "content": "# 世界观\n"}], ensure_ascii=False)
+    llm, calls = make_llm([edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    reg.execute("edit_by_command", {"instruction": "建一个世界条目"},
+                allowed=frozenset({"edit_by_command"}))
+    assert "【技能：char-protagonist】" not in calls[0]["messages"][-1]["content"]
+
+
+# ---------- P57-14（Task E）：生成后自动验收（新建角色卡维度 + vol plots 章段唯一性） ----------
+# 2026-12-10 用户裁定：「生成结果是否符合预期不检查的吗」——edit_by_command 提议
+# 在进确认门之前先过确定性验收器：不过 → 带【上次提议未过自动验收】重试一次；
+# 再不过 → 失败观测（auto_validate），不开确认门、零写盘。
+
+_THIN_CARD = "---\nname: 新角色\nrole_type: protagonist\n---\n"
+_FULL_CARD = ("---\nname: 新角色\nrole_type: protagonist\n---\n\n# 新角色\n\n"
+              "性别：男。年龄：十七。身份：铁匠铺学徒。出身：城南棚户。\n")
+
+
+def test_edit_by_command_new_character_missing_dims_retries_then_fails(store, make_llm):
+    """新建角色卡缺 char-* 必填维度 → 验收不过：重试提示词带问题清单；重试仍缺
+    → 失败观测（auto_validate），不开确认门、零写盘。"""
+    edits = json.dumps([{"path": "characters/新角色.md", "content": _THIN_CARD}],
+                       ensure_ascii=False)
+    llm, calls = make_llm([edits, edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    obs = reg.execute("edit_by_command", {"instruction": "为主角新建角色卡"},
+                      allowed=frozenset({"edit_by_command"}))
+    assert len(calls) == 2
+    retry_prompt = calls[1]["messages"][-1]["content"]
+    assert "【上次提议未过自动验收】" in retry_prompt
+    assert "性别" in retry_prompt and "出身" in retry_prompt
+    assert "auto_validate" in obs
+    assert "缺必填维度" in obs
+    assert ui.asked == []                            # 验收失败不开确认门
+    assert not (store.root / "characters" / "新角色.md").exists()
+
+
+def test_edit_by_command_new_character_retry_with_full_dims_applies(store, make_llm):
+    """首次提议缺维度 → 重试补齐四要素 → 正常走确认门落卡。"""
+    thin = json.dumps([{"path": "characters/新角色.md", "content": _THIN_CARD}],
+                      ensure_ascii=False)
+    full = json.dumps([{"path": "characters/新角色.md", "content": _FULL_CARD}],
+                      ensure_ascii=False)
+    llm, calls = make_llm([thin, full])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    obs = reg.execute("edit_by_command", {"instruction": "为主角新建角色卡"},
+                      allowed=frozenset({"edit_by_command"}))
+    assert len(calls) == 2
+    assert len(ui.asked) == 1
+    assert "已应用 1 个文件" in obs
+    assert (store.root / "characters" / "新角色.md").exists()
+
+
+def test_edit_by_command_new_character_profile_keys_satisfy_dim_check(store, make_llm):
+    """维度验收双通道：正文中文关键词 **或** front-matter profile 键值非空都算数
+    （auto_character_create 的 JSON 落卡路径走 profile 键）。"""
+    card = render_document(
+        {"name": "新角色", "role_type": "protagonist",
+         "profile": {"gender": "男", "age": "17", "identity": "学徒", "origin": "棚户"}},
+        "# 新角色\n\n天才修士。")
+    edits = json.dumps([{"path": "characters/新角色.md", "content": card}], ensure_ascii=False)
+    llm, calls = make_llm([edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    obs = reg.execute("edit_by_command", {"instruction": "为主角新建角色卡"},
+                      allowed=frozenset({"edit_by_command"}))
+    assert len(calls) == 1                           # 一次过：四键非空，无需重试
+    assert "已应用 1 个文件" in obs
+
+
+def test_edit_by_command_existing_character_edit_skips_dim_check(store, make_llm):
+    """既有卡修订（加别名）不做维度验收——旧卡可能建于六键时代，逐次修订不该被
+    新卡标准卡死。验收只钉【新建】（现有别名测试同口径在跑，这里显式钉设计裁定）。"""
+    edits = json.dumps([{"path": "characters/陆昭.md",
+                         "content": _alias_card(["昭哥", "昭公子"])}], ensure_ascii=False)
+    llm, calls = make_llm([edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    reg.execute("edit_by_command", {"instruction": "给陆昭加别名昭公子"},
+                allowed=frozenset({"edit_by_command"}))
+    assert len(calls) == 1
+
+
+_VOL_OVERLAP = ("# 第1卷情节\n\n"
+                "### 1. 刺夜（第6—10章）\n- 状态: planned\n\n概要：趁夜夺城\n\n- 第6章：摸哨\n"
+                "### 2. 清账（第6—10章）\n- 状态: planned\n\n概要：清算旧账\n\n- 第8章：对质\n")
+_VOL_OUTSIDE = ("# 第1卷情节\n\n"
+                "### 1. 刺夜（第1—5章）\n- 状态: planned\n\n概要：趁夜夺城\n\n- 第8章：越界\n")
+_VOL_ADJACENT = ("# 第1卷情节\n\n"
+                 "### 1. 刺夜（第1—10章）\n- 状态: planned\n\n概要：趁夜夺城\n\n- 第3章：摸哨\n"
+                 "### 2. 清账（第11—20章）\n- 状态: planned\n\n概要：清算旧账\n\n"
+                 "- 第12章：对质\n")
+
+
+def test_edit_by_command_vol_plots_overlapping_ranges_fail(store, make_llm):
+    """vol-01.md 两情节声明同一章段（-3 真实事故：两情节各占第6—10章）→ 验收不过；
+    重试仍重叠 → 失败观测，不开确认门、零写盘。"""
+    edits = json.dumps([{"path": "outline/plots/vol-01.md", "content": _VOL_OVERLAP}],
+                       ensure_ascii=False)
+    llm, calls = make_llm([edits, edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    obs = reg.execute("edit_by_command", {"instruction": "落第一卷情节"},
+                      allowed=frozenset({"edit_by_command"}))
+    assert len(calls) == 2
+    assert "auto_validate" in obs
+    assert "章段重叠" in obs and "第6章" in obs
+    assert ui.asked == []
+    assert not (store.root / "outline" / "plots" / "vol-01.md").exists()
+
+
+def test_edit_by_command_vol_plots_chapter_outside_range_fail(store, make_llm):
+    """逐章行章号落在本情节声明区间之外 → 验收不过（拆章会无处安放该章细纲）。"""
+    edits = json.dumps([{"path": "outline/plots/vol-01.md", "content": _VOL_OUTSIDE}],
+                       ensure_ascii=False)
+    llm, calls = make_llm([edits, edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    obs = reg.execute("edit_by_command", {"instruction": "落第一卷情节"},
+                      allowed=frozenset({"edit_by_command"}))
+    assert len(calls) == 2
+    assert "auto_validate" in obs
+    assert "超出声明区间" in obs and "第8章" in obs
+    assert ui.asked == []
+
+
+def test_edit_by_command_vol_plots_adjacent_ranges_pass(store, make_llm):
+    """首尾相接、互不重叠 → 验收通过一次调用进确认门（逐章行在区间内即合格；
+    区间内无逐章行的章号空隙允许——容量参考有弹性）。"""
+    edits = json.dumps([{"path": "outline/plots/vol-01.md", "content": _VOL_ADJACENT}],
+                       ensure_ascii=False)
+    llm, calls = make_llm([edits])
+    ui = FakeUI(choice=Choice(indices=[0]))
+    reg = make_registry(store, llm, ui)
+    obs = reg.execute("edit_by_command", {"instruction": "落第一卷情节"},
+                      allowed=frozenset({"edit_by_command"}))
+    assert len(calls) == 1
+    assert "已应用 1 个文件" in obs
+    assert len(store.read_plots(1)) == 2
+
+
 # ---------- P37（C3）：世界坐标注入（seed _world_variation 硬约束块） ----------
 
 
@@ -252,7 +426,8 @@ def test_edit_by_command_rejects_chapters_without_asking(store, make_llm):
 
 def test_edit_by_command_multi_select_applies_only_approved(store, make_llm):
     old_lu = _char_bytes(store)
-    card_shen = render_document({"name": "沈青", "role_type": "supporting", "aliases": []}, "# 沈青\n\n")
+    card_shen = render_document({"name": "沈青", "role_type": "supporting", "aliases": []},
+                                "# 沈青\n\n性别：女。年龄：双十。身份：药铺掌柜。出身：城西。\n")
     edits = json.dumps([
         {"path": "characters/陆昭.md", "content": _alias_card(["昭哥", "昭公子"])},
         {"path": "characters/沈青.md", "content": card_shen},

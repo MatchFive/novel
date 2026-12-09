@@ -87,6 +87,16 @@ def test_arc_level_prompt_locks_future_sight(loader):
     assert "未来视野" in loader.get("task.auto_plan_plots")
 
 
+def test_plan_plots_chapter_range_uniqueness_contract(loader):
+    """P57-14 章段唯一性契约：各情节章号区间首尾相接互不重叠、每章有自己的细纲。
+
+    真实事故（-3 vol-01.md）：两情节概要各占第6—10章、两情节各占第11—15章，
+    拆章时一章两纲无法执行。"""
+    t = loader.get("task.auto_plan_plots")
+    assert "章段唯一性契约" in t
+    assert "同一章号" in t and "两个情节" in t
+
+
 @pytest.mark.parametrize("key", PROMPT_KEYS)
 def test_var_set_matches_contract(loader, key):
     found = set(_VAR_RE.findall(loader.get(key)))

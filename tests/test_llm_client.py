@@ -304,6 +304,21 @@ def test_tier_providers_shared_injected_client_never_reroutes():
     asyncio.run(llm.aclose())
 
 
+def test_route_miss_fails_loud_instead_of_silent_fallback():
+    """2026-12-10 用户裁定：路由未命中**响亮失败**，禁止静默回落主端点。
+
+    静默回落曾把「deepseek-flash 未注册路由表」包装成 MiniMax 网关 400（排查误导）；
+    更险的是主端点若恰好同名可用 → 无声用错模型出文且日志不可见。未注册 = 配置/代码
+    错误，必须在第一次调用即以人话暴露。注入共享 client 的测试模式不受影响。"""
+    a, b = _tier_cfgs()
+    llm = OpenAICompatClient(a, tier_providers={"lite": a, "standard": a, "pro": b})
+    try:
+        with pytest.raises(LLMError, match="未在任何 provider 注册"):
+            llm._client_for("no-such-model")
+    finally:
+        asyncio.run(llm.aclose())
+
+
 async def test_tier_providers_call_smoke():
     """冒烟：双 provider 映射下普通调用照常成功（共享注入 client 的回归网）。"""
     a, b = _tier_cfgs()

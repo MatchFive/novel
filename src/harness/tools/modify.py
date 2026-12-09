@@ -26,7 +26,7 @@ from harness.memory.store import MemoryStore
 from harness.projects import slugify
 from harness.prompts.loader import PromptLoader
 from harness.run.approval import ApprovalCancelled, ApprovalUI, ask_ui_async
-from harness.skills import skill_injection
+from harness.skills import character_skill_injection, skill_injection
 from harness.store.frontmatter import split_document
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.tools.base import ToolResult, _run_sync, complete_structured
@@ -276,6 +276,130 @@ def _world_targets(instruction: str) -> bool:
     return any(k in text for k in _WORLD_KEYWORDS)
 
 
+#: 角色类目标触发词（P57-14：edit 通道与正规建卡通道同 char-* 方法论契约）。
+_CHAR_KEYWORDS = ("角色", "人物", "人设", "character", "characters/")
+
+
+def _character_targets(instruction: str) -> bool:
+    """instruction 是否指向角色卡（触发 char-* skill 注入）。"""
+    text = (instruction or "")
+    return any(k in text for k in _CHAR_KEYWORDS)
+
+
+def _char_role_hint(instruction: str) -> str:
+    """从 instruction 粗取 role_type 提示（直查路由用；取不到走关键词/总纲兜底）。"""
+    text = instruction or ""
+    if "主角" in text:
+        return "protagonist"
+    if "配角" in text:
+        return "major"
+    return ""
+
+
+# ---------------------------------------------------------------- 生成后自动验收（P57-14 Task E）
+# 2026-12-10 用户裁定：「生成结果是否符合预期不检查的吗」——edit_by_command 提议
+# 在进确认门之前先过确定性验收器；不过 → 带【上次提议未过自动验收】重试一次；
+# 再不过 → 失败观测（auto_validate），不开确认门、零写盘。
+
+#: 新建角色卡必填维度（char-* 契约五要素除姓名——姓名=卡名/文件名兜底）：
+#: front-matter profile 键值 或 正文中文关键词，二者命中其一即算覆盖。
+_CHAR_REQUIRED_DIMS = (
+    ("gender", ("性别",)),
+    ("age", ("年龄", "岁数", "年纪")),
+    ("identity", ("身份",)),
+    ("origin", ("出身", "来历")),
+)
+#: vol plots 章号声明：区间「第A—B章」/ 单章「第N章」（后者不得跟在 — 后，区间尾不误配）
+_RANGE_CLAIM = re.compile(r"第(\d+)\s*[—–\-]\s*(\d+)\s*章")
+_CHAPTER_CLAIM = re.compile(r"第(\d+)\s*章")
+
+
+def _character_missing_dims(content: str) -> list[str]:
+    """新建角色卡维度验收：返回缺失维度中文名（空=通过）。
+
+    坏 front-matter 不在本层判（返回 [] 跳过）——apply 层有「front-matter 解析失败」
+    逐文件跳过语义；验收只钉内容质量，两条线不混。
+    """
+    try:
+        meta, body = split_document(content)
+    except (yaml.YAMLError, ValueError):
+        return []
+    profile = meta.get("profile") if isinstance(meta.get("profile"), dict) else {}
+    text = body or ""
+    missing: list[str] = []
+    for key, kws in _CHAR_REQUIRED_DIMS:
+        covered = any(kw in text for kw in kws)
+        if not covered:
+            val = profile.get(key)
+            covered = isinstance(val, str) and bool(val.strip())
+        if not covered:
+            missing.append(kws[0])
+    return missing
+
+
+def _vol_plots_problems(content: str) -> list[str]:
+    """vol-*.md 章段唯一性验收：同一章号禁止出现在两个情节；逐章行必须落在本情节
+    声明区间内（区间内的章号空隙允许——容量参考有弹性，不强制首尾相接）。
+
+    真实事故（-3 vol-01.md）：两情节概要各占第6—10章、两情节各占第11—15章，
+    拆章时一章两纲无法执行。
+    """
+    problems: list[str] = []
+    sections = re.split(r"(?m)^###\s+", content)[1:]   # 卷级前言（# 标题等）不参与验收
+    owner: dict[int, str] = {}
+    reported: set[tuple[str, str]] = set()
+    for sec in sections:
+        lines = sec.splitlines()
+        head = lines[0].strip() if lines else "（未命名）"
+        name = re.sub(r"^\d+\s*[.、]?\s*", "",
+                      head.split("（")[0].split("(")[0]).strip() or head
+        ranges = [(int(a), int(b)) for a, b in _RANGE_CLAIM.findall(sec)]
+        singles = {int(n) for n in _CHAPTER_CLAIM.findall(sec)}
+        claimed = set(singles)
+        for a, b in ranges:
+            claimed.update(range(a, b + 1))
+        for ch in sorted(claimed):
+            if ch in owner:
+                pair = (owner[ch], name)
+                if pair not in reported:    # 同对情节的重叠章号只报一次（如第N章）
+                    reported.add(pair)
+                    problems.append(f"「{pair[0]}」与「{pair[1]}」章段重叠"
+                                    f"（如第{ch}章被两个情节同时声明）")
+            else:
+                owner[ch] = name
+        if ranges:
+            lo = min(a for a, _ in ranges)
+            hi = max(b for _, b in ranges)
+            for ch in sorted(singles):
+                if ch < lo or ch > hi:
+                    problems.append(f"「{name}」逐章行第{ch}章超出声明区间第{lo}—{hi}章")
+    return problems
+
+
+def _validate_proposals(edits: list[tuple[str, str]],
+                        snapshot: dict[str, str]) -> list[str]:
+    """edit_by_command 生成后自动验收：新建角色卡必填维度 + vol plots 章段唯一性。
+
+    只钉【新建】角色卡（既有卡修订走原样）；范围外路径已被 classify 拒绝，不在此判。
+    返回问题清单（空=通过）。
+    """
+    problems: list[str] = []
+    for raw_path, content in edits:
+        kind, rel, _vol = _classify_path(raw_path)
+        if kind is None:
+            continue
+        if kind == "character" and rel not in snapshot:
+            missing = _character_missing_dims(content)
+            if missing:
+                problems.append(
+                    f"{rel}：新建角色卡缺必填维度（{'、'.join(missing)}）——"
+                    "char-* 契约：性别/年龄/身份/出身必填（姓名=卡名）")
+        elif kind == "plots":
+            for p in _vol_plots_problems(content):
+                problems.append(f"{rel}：{p}")
+    return problems
+
+
 def _parse_refs(text: str) -> list[dict]:
     """解析 ``{"refs":[{"name","query"}]}`` → [{name, query}]（坏形态 → 空列表）。"""
     try:
@@ -389,6 +513,9 @@ async def edit_by_command(store: ProjectStore, llm: OpenAICompatClient, prompts:
     【已核实参照】块追加进提示词。**只回显真查到结论的**；预检失败不阻断修改路径。
     **世界坐标**（P37，C3）：instruction 指向世界观且项目已存坐标时，再追加
     【本次创作坐标…】硬约束块（seed ``_render_variation`` 逐字，设计 §1.3 ②）。
+    **生成后自动验收**（P57-14 Task E，2026-12-10 用户裁定）：提议在进确认门之前
+    先过确定性验收器（新建角色卡必填维度 / vol plots 章段唯一性）——不过则带
+    【上次提议未过自动验收】块重试一次，再不过返回 auto_validate 失败观测（不开门）。
     """
     instruction = str(args.get("instruction") or "").strip()
     if not instruction:
@@ -414,9 +541,17 @@ async def edit_by_command(store: ProjectStore, llm: OpenAICompatClient, prompts:
             "## 分类名\n### 条目标题\n- 重要度：高/中/低\n\n"
             "首段=一句话摘要，空行后=正文详情。每个条目一个 ### 块；"
             "不写 ### 条目的散文提议会被折算成单条总纲条目（分类结构丢失）。")
+    # P57-14 角色类目标：char-* skill 注入（R1 双通道直查——与 draft_character_card
+    # 同一份方法论；2026-12-09 -3 事故：agent 兜底走本通道写卡，原注入只有 task 名
+    # 级 → 17 张卡全部绕开 char-protagonist 五要素）。
+    char_block = ""
+    if _character_targets(instruction):
+        char_block = character_skill_injection(
+            store.root, _char_role_hint(instruction), instruction)
     prompt = prompts.render("task.auto_modify_propose",
                             files=_render_snapshot(snapshot), instruction=instruction) \
         + skill_injection(store.root, "task.auto_modify_propose") \
+        + char_block \
         + ref_block + coord_block + world_fmt_block
     fail_reason = ""
 
@@ -429,18 +564,36 @@ async def edit_by_command(store: ProjectStore, llm: OpenAICompatClient, prompts:
         return edits
 
     probe = _LastErrorProbe(llm)
-    value, usage, reason = await complete_structured(
-        probe, model=llm.provider.standard, temperature=0.3,
-        max_tokens=resolve_max_tokens(len(prompt)), prompt=prompt, extract=_extract)
-    if value is None:
-        if reason == "bad_json":
-            return ToolResult(
-                text=f"edit_by_command 失败（bad_json）：两次调用均未能产出修改提议——"
-                     f"{fail_reason}", usage=usage)
-        exc = probe.last
-        detail = (f"finish_reason={exc.finish_reason}" if exc is not None and exc.finish_reason
-                  else ((str(exc) or exc.kind) if exc is not None else reason))
-        return ToolResult(text=f"edit_by_command 失败（{reason}）：{detail}", usage=usage)
+    problems: list[str] = []
+    value: list[tuple[str, str]] | None = None
+    usage = None
+    for attempt in range(2):
+        prompt_text = prompt
+        if problems:
+            # Task E 自动验收重试：把问题清单回灌给模型，要求修复后重出完整 JSON
+            prompt_text += (
+                "\n\n【上次提议未过自动验收】以下问题必须全部修复后重新输出完整"
+                " [{path, content}] JSON（不得只回修改片段）：\n"
+                + "\n".join(f"- {p}" for p in problems))
+        value, usage, reason = await complete_structured(
+            probe, model=llm.provider.standard, temperature=0.3,
+            max_tokens=resolve_max_tokens(len(prompt_text)), prompt=prompt_text, extract=_extract)
+        if value is None:
+            if reason == "bad_json":
+                return ToolResult(
+                    text=f"edit_by_command 失败（bad_json）：两次调用均未能产出修改提议——"
+                         f"{fail_reason}", usage=usage)
+            exc = probe.last
+            detail = (f"finish_reason={exc.finish_reason}" if exc is not None and exc.finish_reason
+                      else ((str(exc) or exc.kind) if exc is not None else reason))
+            return ToolResult(text=f"edit_by_command 失败（{reason}）：{detail}", usage=usage)
+        problems = _validate_proposals(value, snapshot)
+        if not problems:
+            break
+    if problems:
+        return ToolResult(
+            text="edit_by_command 失败（auto_validate）：两次提议均未过自动验收——\n"
+                 + "\n".join(f"- {p}" for p in problems), usage=usage)
     edits = value
 
     proposals: list[_Proposal] = []

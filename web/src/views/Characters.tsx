@@ -190,8 +190,12 @@ function LibraryCard({ card }: { card: CharacterCard }) {
   );
 }
 
-/** 角色卡 profile 六字段展示标签（characters.PROFILE_KEYS 同序）。 */
+/** 角色卡 profile 十字段展示标签（characters.PROFILE_KEYS 同序；P57-14 扩四维度键）。 */
 const PROFILE_LABELS: { key: keyof CharacterCardProfile; label: string }[] = [
+  { key: "gender", label: "性别" },
+  { key: "age", label: "年龄" },
+  { key: "identity", label: "身份" },
+  { key: "origin", label: "出身" },
   { key: "background", label: "背景故事" },
   { key: "ability", label: "能力" },
   { key: "personality", label: "性格" },

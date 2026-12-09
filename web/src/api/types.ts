@@ -128,14 +128,18 @@ export interface CastMember {
   share: number;
 }
 
-/** 角色卡 profile 六键（characters.PROFILE_KEYS 同形；缺键由后端规整补 ""）。 */
+/** 角色卡 profile 十键（characters.PROFILE_KEYS 同形；P57-14 扩 gender/age/identity/origin 四维度键；缺键由后端规整补 ""）。 */
 export interface CharacterCardProfile {
-  background: string;
-  ability: string;
+  gender: string;
+  age: string;
+  identity: string;
+  origin: string;
   personality: string;
   motivation: string;
-  speech_style: string;
+  background: string;
   appearance: string;
+  speech_style: string;
+  ability: string;
 }
 
 /** 角色卡（list_characters 的 meta dict 子集；只钉 profile 契约，其余键透传）。 */

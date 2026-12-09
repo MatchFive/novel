@@ -11,8 +11,12 @@ import type { CastMember } from "../api/types";
 const ROLE_TYPES = ["protagonist", "major", "supporting", "daily"] as const;
 type RoleType = (typeof ROLE_TYPES)[number];
 
-/** profile 六键（顺序即字段表行序，§4.6.2）。 */
+/** profile 十键（顺序即字段表行序，§4.6.2；P57-14 扩四维度键）。 */
 const PROFILE_KEYS = [
+  ["gender", "性别"],
+  ["age", "年龄"],
+  ["identity", "身份"],
+  ["origin", "出身"],
   ["personality", "性格"],
   ["motivation", "动机"],
   ["background", "背景"],
@@ -37,6 +41,10 @@ function emptyCard(name: string): CharacterCardData {
     role_type: "supporting",
     aliases: [],
     profile: {
+      gender: "",
+      age: "",
+      identity: "",
+      origin: "",
       personality: "",
       motivation: "",
       background: "",

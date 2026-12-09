@@ -22,7 +22,9 @@ from harness.projects import create_project
 from harness.prompts.loader import PromptLoader
 from harness.store.project import ProjectStore
 
-PROFILE_KEYS = ("personality", "motivation", "background", "appearance", "speech_style", "ability")
+PROFILE_KEYS = ("gender", "age", "identity", "origin",
+                "personality", "motivation", "background",
+                "appearance", "speech_style", "ability")
 
 
 class _Resp:
@@ -95,9 +97,13 @@ async def test_draft_normalizes_schema(tmp_path, fake_llm, project):
     assert card["role_type"] == "major"
     assert card["aliases"] == ["晚儿"]
     assert set(card["profile"].keys()) == set(PROFILE_KEYS)
+    # P57-14 维度扩键：gender/age/identity/origin 与六键同列（char-protagonist 五要素
+    # 「姓名/性别/年龄/外貌/出身/身份」入 schema——姓名=name 已有，余四键补齐）。
+    assert {"gender", "age", "identity", "origin"} <= set(PROFILE_KEYS)
     assert card["profile"]["personality"] == "豪爽"
     assert card["profile"]["ability"] == ""          # None → ""，绝不 "None"
     assert card["profile"]["background"] == ""       # 缺键补 ""
+    assert card["profile"]["gender"] == ""           # 新维度键缺键同样补 ""
     assert card["arc"] == {"stages": []}
     # 路由头钉死：pro 档 / temperature=0.5；max_tokens 8192 是基线，按 prompt 长度走
     # resolve_max_tokens 兜底（P54：建卡模板本身 ~11K 字，思考型 provider 下 8192 必截断）

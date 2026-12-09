@@ -268,8 +268,12 @@ def blocked_by_chapter(store: ProjectStore, analysis: CastAnalysis | None = None
 
 # ================================================================ 角色卡起草（Task 17）
 
-#: profile 六键（§4.6.2 草稿 schema；Task 18 PUT body / Task 16 输出契约同形）。
-PROFILE_KEYS: tuple[str, ...] = ("personality", "motivation", "background",
+#: profile 键表（§4.6.2 草稿 schema；Task 18 PUT body / Task 16 输出契约同形）。
+#: P57-14 维度扩键：gender/age/identity/origin 与六键同列——char-protagonist 五要素
+#: 「姓名/性别/年龄/外貌/出身/身份」此前只剩 name+六键，性别/年龄/身份/出身无键可放，
+#: 被模型塞进 background/appearance 的自由文本导致维度不可校验（2026-12-10 用户实锤）。
+PROFILE_KEYS: tuple[str, ...] = ("gender", "age", "identity", "origin",
+                                 "personality", "motivation", "background",
                                  "appearance", "speech_style", "ability")
 
 #: role_type 词表（Q8）→ (role_label, role_guide)。guide 移植自 seed web_dream
