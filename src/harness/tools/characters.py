@@ -69,11 +69,14 @@ __all__ = [
 
 async def draft_character(store: ProjectStore, llm: OpenAICompatClient,
                           prompts: PromptLoader, settings: Settings,
-                          args: dict) -> ToolResult:
+                          args: dict, ui=None) -> ToolResult:
     """起草角色卡草稿（task.auto_character_create）：args = {name, role_type, requirement?}。
 
-    返回卡片 JSON 草稿（人确认后才落卡——本工具**不写盘**）。参数非法 / LLM 失败
-    都归观测（不抛）：参数失败零 LLM 调用。
+    起草后经**内置人确认门**落卡（P57-16：此前只回 JSON 不写盘，「确认后落卡」全靠
+    agent 自发补调 edit_by_command——-4 实跑事故：agent 用 ask_user 当确认门，批准了
+    却零落卡，确认门与写盘脱钩）。批准 → save_character_card + 记忆重提；取消 →
+    零落卡，卡 JSON 原样附观测（一张不丢）。参数非法 / LLM 失败都归观测（不抛）：
+    参数失败零 LLM 调用。``ui=None`` 时自建 ApprovalUI()（build_characters 同款）。
     """
     name = str(args.get("name") or "").strip()
     role_type = str(args.get("role_type") or "").strip()
@@ -93,10 +96,29 @@ async def draft_character(store: ProjectStore, llm: OpenAICompatClient,
     except Exception as exc:  # noqa: BLE001 - 其余异常归观测（分类串不带原文，防瞬时词误判）
         return ToolResult(text=f"draft_character 失败（api:error）：{type(exc).__name__}",
                           usage=None)
-    return ToolResult(
-        text=("draft_character 完成：角色卡草稿已生成（未经确认不落卡）\n"
-              + json.dumps(card, ensure_ascii=False)),
-        usage=None)
+
+    # 人确认门（build_characters 同款 ask_ui_async；web 端 pending.md 通用渲染）
+    ui = ui or ApprovalUI()
+    role_label = ROLE_GUIDES[card["role_type"]][0]
+    alias = f"｜别名：{'、'.join(card['aliases'])}" if card.get("aliases") else ""
+    personality = str(card.get("profile", {}).get("personality") or "")[:40]
+    question = (f"draft_character 起草了角色卡《{card['name']}》（{role_label}）{alias}"
+                f"｜{personality}\n（批准 = 落卡写盘；取消 = 不落卡，草稿附观测）")
+    options = [f"落卡：{card['name']}（{role_label}）", "取消（不落卡）"]
+    try:
+        choice = await ask_ui_async(ui, question, options)
+    except ApprovalCancelled:
+        choice = None
+    if choice is None or choice.indices != [0]:
+        return ToolResult(text=("draft_character 完成：未落卡（已取消；草稿 JSON 附后，"
+                                "确认后可重新起草或经 edit_by_command 落卡）：\n"
+                                + json.dumps(card, ensure_ascii=False)), usage=None)
+
+    save_character_card(store, EventLog(store.root), card)
+    note = await _refresh_cast_memory(store=store, llm=llm, prompts=prompts,
+                                      settings=settings)
+    return ToolResult(text=(f"draft_character 完成：角色卡已落卡（已过确认门）：{card['name']}"
+                            + note), usage=None)
 
 
 # ------------------------------------------------------------------ P23：修卡 / 删卡
@@ -479,7 +501,7 @@ def register_character_tools(reg: ToolRegistry, *, store: ProjectStore,
     """注册角色卡四工具（均 read_only=False：draft/build 调 LLM；update/delete/build 写盘）。"""
 
     def handler_draft(store_: ProjectStore, args: dict) -> str:
-        return _run_sync(draft_character(store_, llm, prompts, settings, args)).text
+        return _run_sync(draft_character(store_, llm, prompts, settings, args, ui=ui)).text
 
     def handler_update(store_: ProjectStore, args: dict) -> str:
         return _run_sync(update_character(store_, llm, prompts, settings, args)).text

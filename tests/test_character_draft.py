@@ -181,8 +181,22 @@ def test_tool_registered_and_whitelisted(tmp_path):
     assert "落卡" in _FALLBACK_SIG["draft_character"]
 
 
+def _approve_ui():
+    """P57-16：永远批准第一项（落卡）的假 UI。"""
+    from harness.run.approval import ApprovalUI, Choice
+
+    return ApprovalUI(ask=lambda q, o, m=False, note=None: Choice(indices=[0]))
+
+
+def _cancel_ui():
+    """P57-16：永远选第二项（取消）的假 UI。"""
+    from harness.run.approval import ApprovalUI, Choice
+
+    return ApprovalUI(ask=lambda q, o, m=False, note=None: Choice(indices=[1]))
+
+
 async def test_draft_tool_end_to_end(tmp_path, fake_llm, project):
-    """工具层：合法 args → 观测首行确定性 + 卡 JSON 载荷；坏 args → 参数失败观测（零调用）。"""
+    """工具层：合法 args → 确认门批准 → 落盘 + 观测已落卡；坏 args → 参数失败（零调用）。"""
     from harness.tools.characters import draft_character
 
     info, store = project
@@ -190,16 +204,71 @@ async def test_draft_tool_end_to_end(tmp_path, fake_llm, project):
         name="x", role_type="x",
         profile={k: "" for k in PROFILE_KEYS}, arc={"stages": []}))])
     result = await draft_character(store, llm, _prompts(info), None,
-                                   {"name": "苏晚", "role_type": "supporting"})
+                                   {"name": "苏晚", "role_type": "supporting"},
+                                   ui=_approve_ui())
     assert result.text.splitlines()[0].startswith("draft_character 完成")
-    payload = json.loads("\n".join(result.text.splitlines()[1:]))
-    assert payload["name"] == "苏晚"
+    assert "已落卡" in result.text.splitlines()[0]
+    assert store.read_character("苏晚")["role_type"] == "supporting"   # 确认门批准 → 真落盘
 
-    # 非法 role_type → 参数失败观测，不烧 LLM
+    # 非法 role_type → 参数失败观测，不烧 LLM（确认门都到不了）
     bad = await draft_character(store, llm, _prompts(info), None,
                                 {"name": "苏晚", "role_type": "bogus"})
     assert bad.text.startswith("draft_character 失败（参数）")
     assert len(llm.calls) == 1
+
+
+async def test_draft_tool_gate_approve_lands_protagonist(tmp_path, fake_llm, project):
+    """P57-16：主角卡过确认门 → 落盘 + protagonists.txt 维护 + characters_built 事件。"""
+    from harness.run.events import EventLog
+    from harness.tools.characters import draft_character
+
+    info, store = project
+    llm = fake_llm([_Resp(_payload(
+        name="x", role_type="x",
+        profile={k: "" for k in PROFILE_KEYS}, arc={"stages": []}))])
+    result = await draft_character(store, llm, _prompts(info), None,
+                                   {"name": "苏晚", "role_type": "protagonist"},
+                                   ui=_approve_ui())
+    assert "已落卡" in result.text.splitlines()[0]
+    meta = store.read_character("苏晚")
+    assert meta["role_type"] == "protagonist"
+    assert "苏晚" in (store.root / ".harness" / "protagonists.txt").read_text(encoding="utf-8")
+    built = [e for e in EventLog(store.root).tail(20)
+             if e["kind"] == "characters_built"]
+    assert built and built[-1]["payload"]["names"] == ["苏晚"]
+
+
+async def test_draft_tool_gate_cancel_skips_card(tmp_path, fake_llm, project):
+    """P57-16：取消（选取消项或抛 ApprovalCancelled）→ 零落卡，草稿 JSON 原样附观测。"""
+    import pytest as _pytest
+
+    from harness.run.approval import ApprovalCancelled, ApprovalUI
+    from harness.tools.characters import draft_character
+
+    info, store = project
+
+    async def _run(ui):
+        llm = fake_llm([_Resp(_payload(
+            name="x", role_type="x",
+            profile={k: "" for k in PROFILE_KEYS}, arc={"stages": []}))])
+        return await draft_character(store, llm, _prompts(info), None,
+                                     {"name": "苏晚", "role_type": "supporting"}, ui=ui)
+
+    # 选「取消（不落卡）」项
+    result = await _run(_cancel_ui())
+    assert "未落卡" in result.text.splitlines()[0]
+    payload = json.loads("\n".join(result.text.splitlines()[1:]))   # 草稿一张不丢
+    assert payload["name"] == "苏晚"
+    with _pytest.raises(FileNotFoundError):
+        store.read_character("苏晚")
+
+    # UI 抛 ApprovalCancelled（文件协议 c/取消 路径）同口径
+    exc_ui = ApprovalUI(ask=lambda q, o, m=False, note=None: (_ for _ in ()).throw(
+        ApprovalCancelled()))
+    result2 = await _run(exc_ui)
+    assert "未落卡" in result2.text.splitlines()[0]
+    with _pytest.raises(FileNotFoundError):
+        store.read_character("苏晚")
 
 
 # ------------------------------------------------------------------ web 路由

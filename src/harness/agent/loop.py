@@ -141,8 +141,8 @@ _FALLBACK_SIG = {
                     "抽样正文，检查效果与目标达成（目标/限制/人物/结构），逐条判定验收清单；"
                     "问题落 issues 台账并可逐章打回重写；传 editor_mode=\"on\" 用责编签约视角"
                     "（黄金三章/追读）验收",
-    "draft_character": "draft_character(args: {name, role_type, requirement?}) -> 起草一张角色卡草稿"
-                       "（返回卡片 JSON，人确认后才落卡）",
+    "draft_character": "draft_character(args: {name, role_type, requirement?}) -> 起草一张角色卡"
+                       "（内置人确认门：批准才落卡写盘；取消 = 草稿附观测不落卡）",
     "update_character": "update_character(args: {name, new_name?, role_type?, aliases?, add_aliases?,"
                         " remove_aliases?, profile?, set_profile?, arc?, delete?}) -> 修角色卡"
                         "（profile 只补空缺、set_profile 按字段覆盖；delete=true 删卡；改名/升降主角"
@@ -481,7 +481,7 @@ class AgentLoop:
                 # to_thread → _run_sync 会让 LLM client（连接池属本循环）跨循环复用，
                 # 调用挂死至 600s 超时（实跑复现）。与 write_plot 同纪律：按名字走 await。
                 result = await draft_character(self.store, self.llm, self.prompts,
-                                               self.settings, args)
+                                               self.settings, args, ui=self.ui)
             elif action == "update_character":
                 result = await update_character(self.store, self.llm, self.prompts,
                                                 self.settings, args)
