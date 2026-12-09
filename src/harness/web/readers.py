@@ -234,13 +234,37 @@ def characters_view(store: ProjectStore) -> dict:
         walk_ons = [asdict(m) for m in analysis.walk_ons]
     majors = protagonists + candidates
     n_carded = sum(1 for m in majors if m["name"] in carded)
+    member_names = {m["name"] for m in majors} | {m["name"] for m in walk_ons}
     return {
         "protagonists": protagonists,
         "candidates": candidates,
         "walk_ons": walk_ons,
+        "library": _uncast_cards(cards, member_names),
         "counts": {"carded": n_carded, "pending": len(majors) - n_carded,
                    "walk_on": len(walk_ons)},
     }
+
+
+def _uncast_cards(cards: dict[str, dict], member_names: set[str]) -> list[dict]:
+    """卡库：卡名与别名都匹配不到任何戏份成员的整张卡（按卡名去重，保 list_characters 序）。
+
+    三档名单来自正文 units 统计，规划期（一章未写）cast 为空、卡无处挂载——
+    卡库让这些卡仍旧可见（2026-12-09 -3 项目实锤：17 卡、角色页全 0）。
+    成员名命中卡名**或**任一 alias 即视为已出场，不进卡库（含龙套：出现过
+    就不再算「未出场」，其卡不重复陈列）。
+    """
+    library: list[dict] = []
+    seen: set[str] = set()
+    for card in cards.values():
+        name = str(card.get("name") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        keys = {name, *(str(a).strip() for a in (card.get("aliases") or []))}
+        if keys & member_names:
+            continue
+        library.append(card)
+    return library
 
 
 def _cards_by_name(store: ProjectStore) -> dict[str, dict]:

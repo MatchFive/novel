@@ -194,6 +194,30 @@ def test_characters_card_includes_profile(client, fx, settings):
     assert card["profile"]["background"] == "寒门出身"
 
 
+def test_characters_library_lists_uncast_cards(client, fx, settings):
+    """规划期角色页盲区修复：卡库 = 卡名与别名都匹配不到任何戏份成员的整张卡。
+
+    三档名单来自正文 units 统计（collect_candidates），新书一章未写时 cast 为空，
+    而已批准的角色卡无处可挂——若无 library 字段，规划期的卡在 Web 上完全不可见
+    （2026-12-09 -3 项目实锤：17 张卡、角色页全 0）。有戏份成员的卡（主角甲）
+    不重复进卡库。
+    """
+    from harness.store.project import ProjectStore
+
+    store = ProjectStore(settings.library_root / fx)
+    store.upsert_character({"name": "未出场者", "role_type": "major",
+                            "aliases": ["小未"],
+                            "profile": {"personality": "谨慎多虑"}})
+    resp = client.get(f"/api/project/{fx}/characters")
+    assert resp.status_code == 200
+    body = resp.json()
+    names = [c["name"] for c in body["library"]]
+    assert "未出场者" in names
+    assert "主角甲" not in names  # 有戏份成员（ protagonist ）的卡不重复进卡库
+    card = next(c for c in body["library"] if c["name"] == "未出场者")
+    assert card["profile"]["personality"] == "谨慎多虑"
+
+
 def test_memory_empty_dimensions_honest(client, fx, settings):
     resp = client.get(f"/api/project/{fx}/memory")
     assert resp.status_code == 200

@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGet } from "../api/client";
-import type { CastMember, CastMemberWithCard, CharacterCardProfile, CharactersResponse } from "../api/types";
+import type { CastMember, CastMemberWithCard, CharacterCard, CharacterCardProfile, CharactersResponse } from "../api/types";
 import { CharacterDraftDialog } from "../components/CharacterDraftDialog";
 import { ViewError } from "../components/ViewError";
 import { useSession } from "../state/session";
@@ -30,7 +30,8 @@ export function Characters() {
   if (!data) return <div className="view"><p className="muted">加载中…</p></div>;
 
   const totallyEmpty =
-    data.protagonists.length === 0 && data.candidates.length === 0 && data.walk_ons.length === 0;
+    data.protagonists.length === 0 && data.candidates.length === 0 &&
+    data.walk_ons.length === 0 && data.library.length === 0;
 
   return (
     <div className="view">
@@ -59,6 +60,14 @@ export function Characters() {
         {data.candidates.length === 0 && <p className="muted">（暂无候选）</p>}
         <div className="card-grid">
           {data.candidates.map((m) => <MemberCard key={m.name} member={m} onDraft={() => setDrafting(m)} />)}
+        </div>
+      </section>
+
+      <section>
+        <h3>卡库（{data.library.length}）</h3>
+        {data.library.length === 0 && <p className="muted">（暂无未出场卡——卡名/别名都未在正文出现的角色卡会列在这里）</p>}
+        <div className="card-grid">
+          {data.library.map((c) => <LibraryCard key={c.name} card={c} />)}
         </div>
       </section>
 
@@ -120,20 +129,7 @@ function MemberCard({ member, onDraft }: { member: CastMemberWithCard; onDraft: 
           </button>
         </div>
       )}
-      {member.card?.profile && (
-        <div className="profile-block">
-          {PROFILE_LABELS.map(({ key, label }) => {
-            const value = member.card?.profile?.[key];
-            if (!value) return null;
-            return (
-              <div key={key} className="kv">
-                <span className="kv-key">{label}</span>
-                <span className="kv-value">{value}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {member.card?.profile && <CardProfile profile={member.card.profile} />}
       {member.memory && (
         <details className="card-detail" open>
           <summary>记忆现状</summary>
@@ -151,6 +147,45 @@ function MemberCard({ member, onDraft }: { member: CastMemberWithCard; onDraft: 
           })}
         </details>
       )}
+    </div>
+  );
+}
+
+/** 角色卡 profile 六字段块：MemberCard（有卡成员）与 LibraryCard（卡库）共用。 */
+function CardProfile({ profile }: { profile?: CharacterCardProfile }) {
+  if (!profile) return null;
+  return (
+    <div className="profile-block">
+      {PROFILE_LABELS.map(({ key, label }) => {
+        const value = profile[key];
+        if (!value) return null;
+        return (
+          <div key={key} className="kv">
+            <span className="kv-key">{label}</span>
+            <span className="kv-value">{value}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 卡库卡：规划期建好的、正文尚未出场的整张角色卡（readers library 投影）。 */
+function LibraryCard({ card }: { card: CharacterCard }) {
+  return (
+    <div className="card member-card">
+      <div className="member-head">
+        <strong>{card.name}</strong>
+        <span className="badge status-done">卡库</span>
+      </div>
+      <div className="kv"><span className="kv-key">定位</span><span className="kv-value">{card.role_type ?? "—"}</span></div>
+      {(card.aliases?.length ?? 0) > 0 && (
+        <div className="kv">
+          <span className="kv-key">别名</span>
+          <span className="kv-value">{(card.aliases ?? []).join("、")}</span>
+        </div>
+      )}
+      <CardProfile profile={card.profile} />
     </div>
   );
 }

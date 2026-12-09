@@ -158,6 +158,8 @@ export interface CharactersResponse {
   protagonists: CastMemberWithCard[];
   candidates: CastMemberWithCard[];
   walk_ons: CastMember[];
+  /** 卡库：卡名/别名都未在正文出场的整张卡（规划期可见已批准的角色卡）。 */
+  library: CharacterCard[];
   counts: { carded: number; pending: number; walk_on: number };
 }
 
