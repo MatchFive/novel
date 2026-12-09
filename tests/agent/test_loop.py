@@ -163,6 +163,38 @@ def test_p32_out_of_scope_zero_change_classified_noop():
     assert AgentLoop._classify(obs) == "noop"
 
 
+def test_ask_user_note_reaches_observation(store):
+    """P57-14：ask_user 备注必须进观测——旧实现只回显选项文本，备注石沉大海，
+    agent 永远看不到用户写的话（-4 实录 2026-12-10：改名意见连吞三轮，run 卡死）。"""
+    ask_step = json.dumps({"thought": "问方向", "say": "请拍板",
+                           "action": "ask_user",
+                           "args": {"question": "怎么改？", "options": ["方案A", "方案B"]}},
+                          ensure_ascii=False)
+    ui = ApprovalUI(ask=lambda q, o, m=False, note=None: Choice(indices=[1], note="用方案乙"))
+    loop, _llm, events, _state = make_loop(store, [ask_step, _finish()], ui=ui)
+    result = asyncio.run(loop.run())
+    assert result.status == "done"
+    obs = [e for e in events.tail(100) if e["kind"] == "tool_result"
+           and e["payload"]["tool"] == "ask_user"]
+    assert len(obs) == 1
+    assert "用户选择：方案B" in obs[0]["payload"]["observation"]
+    assert "用方案乙" in obs[0]["payload"]["observation"]
+
+
+def test_ask_user_without_note_observation_unchanged(store):
+    """无备注时观测逐字节保持原样（「用户选择：X」单行，零变化纪律）。"""
+    ask_step = json.dumps({"thought": "问方向", "say": "请拍板",
+                           "action": "ask_user",
+                           "args": {"question": "怎么改？", "options": ["方案A", "方案B"]}},
+                          ensure_ascii=False)
+    loop, _llm, events, _state = make_loop(store, [ask_step, _finish()])
+    result = asyncio.run(loop.run())
+    assert result.status == "done"
+    obs = [e for e in events.tail(100) if e["kind"] == "tool_result"
+           and e["payload"]["tool"] == "ask_user"]
+    assert obs[0]["payload"]["observation"] == "用户选择：方案A"
+
+
 def test_p32_other_zero_change_shapes_keep_ok():
     """「内容与现状一致」非选错工具、「已取消」是人取消 → 分类不动（ok）。"""
     assert AgentLoop._classify("edit_by_command：提议内容与现状一致（零变更）") == "ok"

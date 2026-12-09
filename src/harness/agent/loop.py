@@ -688,7 +688,12 @@ class AgentLoop:
         picked = "、".join(options[i] for i in choice.indices)
         self.events.append("user_choice", {"question": question, "picked": picked,
                                            "note": choice.note})
-        return f"用户选择：{picked}", "ok"
+        # P57-14：备注必须随观测进模型上下文——旧实现只回显选项文本，备注石沉大海，
+        # agent 永远看不到用户写的话（-4 实录：改名意见连吞三轮，run 卡死）。
+        obs = f"用户选择：{picked}"
+        if getattr(choice, "note", None):
+            obs += f"\n用户备注：{choice.note}"
+        return obs, "ok"
 
     # ------------------------------------------------------------------ 记账
 
