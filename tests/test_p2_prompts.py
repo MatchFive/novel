@@ -48,7 +48,7 @@ ROUTING_HEADER = {
     "task.auto_plan_plots": "<!-- tier: pro | temperature: 0.5 | max_tokens: 8192 -->",
     "task.plot_units": "<!-- tier: standard | temperature: 0.5 | max_tokens: 8192 -->",
     "task.chapter_headers": "<!-- tier: standard | temperature: 0.4 | max_tokens: 2048 -->",
-    "task.chapter_beats": "<!-- tier: standard | temperature: 0.6 | max_tokens: 4096 -->",
+    "task.chapter_beats": "<!-- tier: standard | temperature: 0.6 | max_tokens: 8192 -->",
     "task.chapter_selfcheck": "<!-- tier: standard | temperature: 0.7 | max_tokens: 8192 -->",
 }
 
@@ -114,3 +114,13 @@ def test_chapter_beats_p57_humor_unleashed(loader):
     （正文幽默的原料在细纲层生产；event 仍不写心理因果论证）。"""
     t = loader.get("task.chapter_beats")
     assert "允许细纲师在情节基调内设计吐槽/玩梗点" in t
+
+
+def test_chapter_beats_p57_fat_events(loader):
+    """P57 丰满化：event 必须四件套（开场画面/动作链/信息点/落点）到「只看这一拍就能
+    直接开写」的粒度；一句话概括式打回；笑点/伏笔要落成具体细节不许空标注。"""
+    t = loader.get("task.chapter_beats")
+    assert "直接开写 500~800 字正文" in t
+    assert "开场画面" in t and "动作链" in t and "信息点" in t and "落点" in t
+    assert "一句话概括式 event 一律不合格" in t
+    assert "不许只写「此处应有笑点」" in t

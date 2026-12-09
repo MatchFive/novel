@@ -174,6 +174,26 @@ def test_characters_three_sections(client, fx):
     assert body["counts"] == {"carded": 1, "pending": 1, "walk_on": 1}
 
 
+def test_characters_card_includes_profile(client, fx, settings):
+    """P57：角色卡 profile 必须在角色视图里可见——「人设不显示」根因修复。
+
+    list_characters 投影只回 name/role_type/aliases；视图须逐卡回读全卡
+    （store.read_character，同 _existing_characters_text 的容错口径）。
+    """
+    from harness.store.project import ProjectStore
+
+    store = ProjectStore(settings.library_root / fx)
+    store.upsert_character({"name": "主角甲", "role_type": "protagonist",
+                            "aliases": ["小甲"],
+                            "profile": {"personality": "外冷内热",
+                                        "background": "寒门出身"}})
+    resp = client.get(f"/api/project/{fx}/characters")
+    assert resp.status_code == 200
+    card = resp.json()["protagonists"][0]["card"]
+    assert card["profile"]["personality"] == "外冷内热"
+    assert card["profile"]["background"] == "寒门出身"
+
+
 def test_memory_empty_dimensions_honest(client, fx, settings):
     resp = client.get(f"/api/project/{fx}/memory")
     assert resp.status_code == 200

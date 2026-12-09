@@ -244,14 +244,23 @@ def characters_view(store: ProjectStore) -> dict:
 
 
 def _cards_by_name(store: ProjectStore) -> dict[str, dict]:
-    """卡名与 alias 都映射到整张卡 dict（list_characters 的 meta）。"""
+    """卡名与 alias 都映射到整张卡 dict（**全卡**，含 profile/arc）。
+
+    P57 修复：list_characters 的投影只回 name/role_type/aliases，视图必须逐卡
+    回读全卡（store.read_character）——否则 Web 角色页永远看不到人设六字段。
+    单卡读坏不拖垮：该卡退化为投影字段（同 _existing_characters_text 容错口径）。
+    """
     out: dict[str, dict] = {}
     for card in store.list_characters():
-        keys = [card.get("name"), *(card.get("aliases") or [])]
+        try:
+            full = store.read_character(card["name"])
+        except (OSError, FileFormatError):
+            full = card
+        keys = [full.get("name"), *(full.get("aliases") or [])]
         for key in keys:
             name = str(key).strip()
             if name:
-                out[name] = card
+                out[name] = full
     return out
 
 
