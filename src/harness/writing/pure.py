@@ -492,6 +492,7 @@ WRITING_ROUTING: dict[str, tuple[str, float, int]] = {
 #: P57：写作类任务集——这些任务产出/改写正文，writing_provider 配置后走该 provider。
 #: 审核链（draft_review/draft_flavor_scan/auto_*）与规划链不在其列，保持门面 provider。
 #: check_fix_chapter 计入：它产出替换正文，留在 MiniMax 会把 deepseek 文声改回机器腔（裁决）。
+#: chapter_beats 计入（P57 增补，用户拍板）：细纲与正文关联性最大，拆细纲同走 writing_provider。
 WRITING_PROVIDER_TASKS: frozenset[str] = frozenset({
     "task.draft_continue",
     "task.draft_revise",
@@ -499,6 +500,7 @@ WRITING_PROVIDER_TASKS: frozenset[str] = frozenset({
     "task.draft_deaify",
     "task.draft_deaify_edits",
     "task.check_fix_chapter",
+    "task.chapter_beats",
 })
 
 

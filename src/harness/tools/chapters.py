@@ -76,6 +76,7 @@ from harness.tools.base import (
     with_shrink,
 )
 from harness.tools.registry import ToolRegistry
+from harness.writing.pure import resolve_task_model  # P57：chapter_beats 走 writing_provider
 
 __all__ = ["plan_chapters", "register_chapter_tools"]
 
@@ -226,10 +227,15 @@ async def _gen_units(llm: OpenAICompatClient, provider, prompts: PromptLoader,
 
 
 async def _gen_beats(llm: OpenAICompatClient, provider, prompts: PromptLoader,
-                     prompt: str, note: str, state: dict) -> object | None:
-    """chapter_beats 一轮：units_block 已在 prompt 内（render_with_blocks），note 拼尾。"""
+                     settings: Settings, prompt: str, note: str, state: dict) -> object | None:
+    """chapter_beats 一轮：units_block 已在 prompt 内（render_with_blocks），note 拼尾。
+
+    P57：model 走 resolve_task_model——chapter_beats 已入 WRITING_PROVIDER_TASKS，
+    writing_provider 设置时拆细纲与正文同模型（deepseek-flash）。
+    """
     value, usage, reason = await complete_structured(
-        llm, model=provider.standard, temperature=0.6,
+        llm, model=resolve_task_model(settings, provider, "task.chapter_beats", "standard"),
+        temperature=0.6,
         max_tokens=resolve_max_tokens(len(prompt) + len(note)),
         prompt=prompt + note, extract=_extract_beats)
     state["usage"] = usage_add(state["usage"], usage)
@@ -238,7 +244,8 @@ async def _gen_beats(llm: OpenAICompatClient, provider, prompts: PromptLoader,
 
 
 async def _expand_beats(store: ProjectStore, llm: OpenAICompatClient, provider,
-                        prompts: PromptLoader, *, plot: dict, docs: list[ChapterDoc],
+                        prompts: PromptLoader, settings: Settings, *, plot: dict,
+                        docs: list[ChapterDoc],
                         units_of: dict[int, list[dict]], target_words: int,
                         siblings: list[ChapterDoc] | None = None,
                         ) -> tuple[list[int], list[tuple[int, str]],
@@ -280,12 +287,13 @@ async def _expand_beats(store: ProjectStore, llm: OpenAICompatClient, provider,
 
         async def _run(note_suffix: str, _prompt: str = prompt,
                        _state: dict = state) -> object | None:
-            return await _gen_beats(llm, provider, prompts, _prompt, note_suffix, _state)
+            return await _gen_beats(llm, provider, prompts, settings,
+                                    _prompt, note_suffix, _state)
 
         data = await with_shrink(_run, note=_BEATS_SHRINK_NOTE, valid=_valid_beats)
         beats = clean_beats((data or {}).get("plot") or (data or {}).get("beats"))
         if beats and len(beats) < need:      # 太少 → 补足二轮（真变多才采用）
-            data2 = await _gen_beats(llm, provider, prompts, prompt,
+            data2 = await _gen_beats(llm, provider, prompts, settings, prompt,
                                      beats_thin_note(len(beats), need), state)
             beats2 = clean_beats((data2 or {}).get("plot") or (data2 or {}).get("beats"))
             if len(beats2) > len(beats):
@@ -530,7 +538,7 @@ async def plan_chapters(store: ProjectStore, llm: OpenAICompatClient, prompts: P
 
     # ---------------- 5.3 beats：逐章串行 + 溢出承接（P44）→ 写盘 ChapterDoc ----------------
     ok, failed, busage, leftover_carry, beat_notes = await _expand_beats(
-        store, llm, provider, prompts, plot=plot,
+        store, llm, provider, prompts, settings, plot=plot,
         docs=docs, units_of=units_by_seq,
         target_words=target_words,
         siblings=mine if missing_beats else docs)
