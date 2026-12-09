@@ -30,7 +30,13 @@ class WorkMemory:
             if text:  # 畸形事件空串防护（Task 12 挂点）：空 brief 不进 decided
                 self.decided.append(text)
         elif kind in _DECIDED_KINDS:
-            self.decided.append(f"{payload.get('question', '')} → {payload.get('picked', '')}")
+            text = f"{payload.get('question', '')} → {payload.get('picked', '')}"
+            # P57-15：备注进【已定】——这层永不淘汰，丢 here 等于永久丢失
+            # （-4 实录：resume 重建后 agent 仍判「用户未给内容」死循环）。
+            note = str(payload.get("note") or "").strip()
+            if note:
+                text += f"（备注：{note}）"
+            self.decided.append(text)
         elif kind == "chapter_done":
             self.done.append(str(payload.get("title") or payload.get("chapter") or ""))
         elif kind in _DETAIL_KINDS:
