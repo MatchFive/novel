@@ -89,9 +89,13 @@ h4 {
   overflow-y: auto;
 }
 
+/* 响应式主区（所有视图共用）：默认上限 1440px——2560 级宽屏不再空一大截；
+   水平居中；水平 padding 随视口缩放（16px~48px）。.view-chat/.prose-view
+   各自覆盖上限（对话流全宽 / 正文两栏更宽）。 */
 .view {
-  max-width: 960px;
-  padding: 24px 32px;
+  max-width: min(1440px, 100%);
+  margin: 0 auto;
+  padding: 24px clamp(16px, 3vw, 48px);
 }
 
 /* ---------------------------------------------------------------- 侧栏 */
@@ -1412,6 +1416,114 @@ h4 {
 }
 
 
+/* ---------------------------------------------------------------- 大屏适配（≥1760px）
+   2560 级宽屏：内容上限再抬一档、卡片列更宽、章节目录与侧栏同步放宽；
+   正文两栏给到 1680（阅读列仍限 720 舒适宽，两侧是目录与留白）。 */
+@media (min-width: 1760px) {
+  :root {
+    --sidebar-width: 260px;
+  }
+
+  .view {
+    max-width: 1560px;
+  }
+
+  .prose-view {
+    max-width: 1680px;
+  }
+
+  .card-grid {
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 14px;
+  }
+
+  .chapter-tree {
+    width: 340px;
+  }
+
+  .search-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+/* ---------------------------------------------------------------- 手机 / 窄窗适配（≤719px）
+   多列布局全部堆叠成单列；固定宽度侧块转自适应或横置。 */
+@media (max-width: 719px) {
+  .view {
+    padding: 16px 14px;
+  }
+
+  /* 设置页网格：provider / 搜索 / mcp 堆叠。 */
+  .provider-row,
+  .search-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mcp-server-row {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  /* 角色起草弹窗：标签置顶、左对齐。 */
+  .draft-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .draft-label {
+    text-align: left;
+    padding-top: 0;
+  }
+
+  /* 记忆视图：章号列与详情上下堆。 */
+  .memory-split {
+    flex-direction: column;
+  }
+
+  .memory-seq-list {
+    width: 100%;
+    max-height: 120px;
+  }
+
+  /* 正文视图：章节目录横置顶部，阅读区占满。 */
+  .prose-view {
+    flex-direction: column;
+  }
+
+  .chapter-tree {
+    width: 100%;
+    position: static;
+    max-height: 32vh;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding-right: 0;
+    padding-bottom: 8px;
+  }
+
+  /* 事件流与工具条让位。 */
+  .event-seq {
+    width: 44px;
+  }
+
+  .event-type {
+    width: auto;
+    min-width: 72px;
+  }
+
+  .taskbar-row,
+  .tier-row,
+  .count-bar {
+    flex-wrap: wrap;
+  }
+
+  .chat-bubble {
+    max-width: 92%;
+  }
+
+  .filter-select {
+    margin-left: 0;
+  }
+}
+
+
 /* ---- 对话式事件流（chat-style：用户气泡右 / 助理回合左 / 输入钉底） ---- */
 .view-chat {
   max-width: none;
@@ -1453,7 +1565,7 @@ h4 {
   justify-content: flex-start;
 }
 .chat-bubble {
-  max-width: 82%;
+  max-width: min(82%, 780px);
   border-radius: 12px;
   padding: 10px 14px;
   font-size: 14px;
