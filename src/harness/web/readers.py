@@ -109,6 +109,7 @@ def chapters_view(store: ProjectStore) -> dict:
     chapters = []
     for doc in store.list_chapters(on_error=_warn):
         meta = doc.meta
+        beats = meta.get("beats")
         chapters.append({
             "seq": doc.seq,
             "title": meta.get("title"),
@@ -117,6 +118,9 @@ def chapters_view(store: ProjectStore) -> dict:
             "word_count": meta.get("word_count"),
             "flavor_score": _flavor_score(store.root, doc.seq),
             "blocked_by": blocked.get(doc.seq) or [],
+            # 章级细纲（拆章落盘在章 front-matter beats）：章节页可展开查看；
+            # 恒为 list（无细纲=未拆章 → []，与 blocked_by 同口径）。
+            "beats": beats if isinstance(beats, list) else [],
         })
     return {"chapters": chapters}
 

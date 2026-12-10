@@ -19,6 +19,19 @@ type QuoteHit =
   | { found: true; paraIndex: number; start: number; end: number }
   | { found: false };
 
+/** 章级细纲拍（拆章落盘在章 front-matter beats；expected_words 可缺）。 */
+interface ChapterBeat {
+  event?: string;
+  expected_words?: number;
+}
+
+/** 从 ChapterDetail.meta 规整 beats：非数组/非 dict 拍一律滤掉，恒返回 list。 */
+function beatsOf(meta: Record<string, unknown> | undefined): ChapterBeat[] {
+  const raw = meta?.beats;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((b): b is ChapterBeat => typeof b === "object" && b !== null);
+}
+
 /** 在正文中定位 quote 所在段落与段内区间（段落切分口径与渲染一致：/\r?\n/）。 */
 function locateQuote(body: string, quote: string): QuoteHit {
   const bodyIdx = body.indexOf(quote);
@@ -106,6 +119,10 @@ export function Prose() {
     if (!detail || !jump) return null;
     return locateQuote(detail.body, jump.quote);
   }, [detail, jump]);
+
+  // 本章细纲（写正文时写作链从同一 meta.beats 读【本章细纲（剩余节拍）】——
+  // 阅读/修稿时人也在同一处看到它，来源单一不漂移）。
+  const beats = useMemo(() => beatsOf(detail?.meta), [detail]);
 
   // 命中后滚动定位到高亮段。
   useEffect(() => {
@@ -235,6 +252,21 @@ export function Prose() {
             <h2 className="reading-title">
               第 {detail.seq} 章 · {String(detail.meta.title ?? "（无标题）")}
             </h2>
+            {beats.length > 0 && (
+              <details className="beats-panel" open>
+                <summary>📋 本章细纲 · {beats.length} 拍</summary>
+                <ol className="beats-list">
+                  {beats.map((b, i) => (
+                    <li key={i}>
+                      <span>{b.event}</span>
+                      {b.expected_words ? (
+                        <span className="badge beats-words">≈{b.expected_words}字</span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            )}
             {editing ? (
               <div className="reading-edit">
                 <textarea

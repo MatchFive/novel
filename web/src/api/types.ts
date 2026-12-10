@@ -89,6 +89,12 @@ export interface OutlineResponse {
 
 // ---------------------------------------------------------------- 章节 / 正文
 
+export interface ChapterBeat {
+  event?: string;
+  expected_words?: number;
+  [key: string]: unknown;
+}
+
 export interface ChapterRow {
   seq: number;
   title: string | null;
@@ -97,6 +103,8 @@ export interface ChapterRow {
   word_count: number | null;
   flavor_score: number | null;
   blocked_by: string[];
+  /** 章级细纲（拆章落盘在章 front-matter beats；无细纲=未拆章 → []） */
+  beats?: ChapterBeat[];
 }
 
 export interface ChaptersResponse {

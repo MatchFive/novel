@@ -2112,3 +2112,66 @@ h4 {
     margin-left: 0;
   }
 }
+
+/* ---------------------------------------------------------------- 章级细纲（章节页展开行 + 正文页面板）
+   数据单一来源：拆章落盘在章 front-matter beats（event + expected_words）。
+   正文页面板与阅读区同限宽 720 居中；章节页展开行用虚线分隔。 */
+.beats-panel {
+  max-width: 720px;
+  margin: 0 auto 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #f7f7f5;
+  font-size: 13px;
+}
+
+.beats-panel summary {
+  cursor: pointer;
+  padding: 6px 12px;
+  font-weight: 600;
+  color: #55555f;
+}
+
+.beats-panel[open] summary {
+  border-bottom: 1px dashed var(--border);
+}
+
+.beats-list {
+  margin: 0;
+  padding: 8px 12px 8px 30px;
+  line-height: 1.7;
+}
+
+.beats-panel .beats-list {
+  padding-top: 6px;
+}
+
+.beats-list li {
+  padding: 1px 0;
+}
+
+.beats-words {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  background: #ececea;
+}
+
+.chapter-beats-row td {
+  background: #fafaf7;
+  border-top: none;
+}
+
+.chapter-beats-row .beats-list {
+  padding: 4px 8px 4px 26px;
+}
+
+.chapters-hint {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+/* 章节表行可点（展开细纲）。 */
+.data-table tbody tr[title] {
+  cursor: pointer;
+}

@@ -56,6 +56,8 @@ def fx(client, settings):
 
     store.write_chapter(ChapterDoc(seq=1, meta={
         "seq": 1, "title": "第一章", "status": "done", "plot_id": 1, "word_count": 2000,
+        "beats": [{"event": "主角上山", "expected_words": 1200},
+                  {"event": "山门 registration"}],
         "units": [
             {"characters": ["主角甲"]},
             {"characters": ["主角甲", "配角乙"]},
@@ -140,6 +142,10 @@ def test_chapters_blocked_by_is_list_never_null(client, fx):
     # 章字段
     assert by_seq[1]["title"] == "第一章" and by_seq[1]["status"] == "done"
     assert by_seq[1]["plot_id"] == 1 and by_seq[1]["word_count"] == 2000
+    # 章节页细纲透出（拆章落盘在章 front-matter beats）：有则原样、无则 []
+    assert by_seq[1]["beats"] == [{"event": "主角上山", "expected_words": 1200},
+                                  {"event": "山门 registration"}]
+    assert by_seq[2]["beats"] == [] and by_seq[3]["beats"] == []
     # 审核快照 flavor_score：第 2 章=12，第 3 章无快照=None
     assert by_seq[2]["flavor_score"] == 12
     assert by_seq[3]["flavor_score"] is None

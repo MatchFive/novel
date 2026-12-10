@@ -1,4 +1,5 @@
 /// 章节视图：逐章表格（seq/title/status/plot_id/word_count/flavor_score/blocked_by）。
+/// 点行展开本章细纲（拆章落盘的 beats，拍级 event + 预估字数；未拆章提示补拆）。
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGet } from "../api/client";
@@ -10,6 +11,7 @@ export function Chapters() {
   const { projectId } = useSession();
   const [data, setData] = useState<ChaptersResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<number | null>(null);
 
   const reload = useCallback(() => {
     setData(null);
@@ -49,19 +51,66 @@ export function Chapters() {
           </thead>
           <tbody>
             {data.chapters.map((c) => (
-              <tr key={c.seq} className={c.blocked_by.length ? "row-blocked" : undefined}>
-                <td>{c.seq}</td>
-                <td>{c.title ?? "–"}</td>
-                <td><span className={`badge status-${c.status ?? "none"}`}>{c.status ?? "–"}</span></td>
-                <td>{c.plot_id ?? "–"}</td>
-                <td>{c.word_count ?? "–"}</td>
-                <td>{c.flavor_score ?? "–"}</td>
-                <td>{c.blocked_by.length ? c.blocked_by.join("、") : "—"}</td>
-              </tr>
+              <ChapterRows
+                key={c.seq}
+                chapter={c}
+                expanded={expanded === c.seq}
+                onToggle={() => setExpanded(expanded === c.seq ? null : c.seq)}
+              />
             ))}
           </tbody>
         </table>
       )}
+      <p className="muted chapters-hint">💡 点击任意行展开本章细纲。</p>
     </div>
+  );
+}
+
+function ChapterRows({
+  chapter: c,
+  expanded,
+  onToggle,
+}: {
+  chapter: ChaptersResponse["chapters"][number];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const beats = c.beats ?? [];
+  return (
+    <>
+      <tr
+        className={c.blocked_by.length ? "row-blocked" : undefined}
+        onClick={onToggle}
+        title="点击展开细纲"
+      >
+        <td>{c.seq}</td>
+        <td>{c.title ?? "–"}</td>
+        <td><span className={`badge status-${c.status ?? "none"}`}>{c.status ?? "–"}</span></td>
+        <td>{c.plot_id ?? "–"}</td>
+        <td>{c.word_count ?? "–"}</td>
+        <td>{c.flavor_score ?? "–"}</td>
+        <td>{c.blocked_by.length ? c.blocked_by.join("、") : "—"}</td>
+      </tr>
+      {expanded && (
+        <tr className="chapter-beats-row">
+          <td colSpan={7}>
+            {beats.length === 0 ? (
+              <span className="muted">（无细纲——本章尚未拆章，跑 plan_chapters 后生成）</span>
+            ) : (
+              <ol className="beats-list">
+                {beats.map((b, i) => (
+                  <li key={i}>
+                    <span>{b.event}</span>
+                    {b.expected_words ? (
+                      <span className="badge beats-words">≈{b.expected_words}字</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
