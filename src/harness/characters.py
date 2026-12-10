@@ -7,7 +7,7 @@ pathlib 读项目文件；唯一的 LLM 缝是 :func:`draft_character_card`（�
 判定口径（全部固化在此，一处改动全站生效）：
 
 - **beats 聚合**：遍历 ``store.list_chapters()`` 的 ``meta["units"]``，只认 dict 元素；
-  ``characters`` 逐名 strip。``beats`` = 名字出现在多少个 units 里。
+  ``characters`` 逐名 strip，并剥离尾部 ``（别名/出场备注）`` 注释归并到基名。
 - **集合名词**（``COLLECTIVE_NAMES`` ∪ ``<root>/.harness/collective_names.txt``）从计数中
   **整体剔除**，连龙套都不算（他们不该被「建卡」追债）。显式名单，不用正则。
 - **share = beats / 总 beats**；总 beats = **全部 units 数**（spec §4.6.1 字面读法）：
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -137,8 +138,20 @@ class CastAnalysis:
         return out
 
 
+#: units.characters 里的尾部括号注释（如「瑟琳·暮歌（灰羽）」「伊瑟拉·银叶（书面回函）」）——
+#: 括号内是别名或出场方式说明，不是另一个角色，查卡与聚合统一归并到基名（P57-17，-4 实证）。
+_PAREN_NOTE_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
+
+
+def _base_character_name(raw: object) -> str:
+    """角色名 strip + 剥离尾部全角/半角括号注释；剥后为空则退回原名（防纯括号串变空名）。"""
+    name = str(raw).strip()
+    base = _PAREN_NOTE_RE.sub("", name).strip()
+    return base or name
+
+
 def _iter_unit_characters(doc: ChapterDoc) -> list[str]:
-    """一章 units 里的全部角色名（dict 元素才计数，逐名 strip、去空去重保序）。"""
+    """一章 units 里的全部角色名（dict 元素才计数，逐名归一、去空去重保序）。"""
     units = doc.meta.get("units")
     if not isinstance(units, list):
         return []
@@ -150,7 +163,7 @@ def _iter_unit_characters(doc: ChapterDoc) -> list[str]:
         if not isinstance(chars, list):
             continue
         for raw in chars:
-            name = str(raw).strip()
+            name = _base_character_name(raw)
             if name and name not in names:
                 names.append(name)
     return names
@@ -183,7 +196,7 @@ def collect_candidates(store: ProjectStore,
                 continue
             seen: set[str] = set()
             for raw in chars:
-                name = str(raw).strip()
+                name = _base_character_name(raw)
                 if not name or name in seen:  # 同一 unit 内同名只算一次
                     continue
                 seen.add(name)

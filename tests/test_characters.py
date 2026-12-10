@@ -159,6 +159,29 @@ def test_blocked_by_chapter_per_chapter(tmp_path):
         assert isinstance(names, list)
 
 
+def test_parenthesized_unit_note_resolves_to_base_name(tmp_path):
+    """units.characters 写成「基名（别名/出场备注）」时，按基名归一并查卡（-4 实证）。"""
+    store = _store(tmp_path)
+    store.upsert_character({"name": "瑟琳·暮歌", "role_type": "protagonist",
+                            "aliases": ["灰羽"]})
+    store.upsert_character({"name": "伊瑟拉·银叶", "role_type": "support"})
+    _chapter(store, 1, _units(1, "瑟琳·暮歌（灰羽）", 50)
+             + _units(51, "瑟琳·暮歌(灰羽)", 20)
+             + _units(71, "伊瑟拉·银叶（书面回函）", 20)
+             + _units(91, "真无卡者（某备注）", 10))
+    analysis = collect_candidates(store)
+    carded = carded_names(store)
+    # 主角 beats 归并到基名，不以带括号的重复名落进候选档
+    pro = next(m for m in analysis.protagonists if m.name == "瑟琳·暮歌")
+    assert pro.beats == 70
+    all_names = [m.name for lst in (analysis.protagonists, analysis.candidates, analysis.walk_ons)
+                 for m in lst]
+    assert all("（" not in n and "(" not in n for n in all_names)
+    uncarded = analysis.uncarded_major(carded)
+    assert [m.name for m in uncarded] == ["真无卡者"]
+    assert blocked_by_chapter(store, analysis) == {1: ["真无卡者"]}
+
+
 def test_empty_project(tmp_path):
     store = _store(tmp_path)
     analysis = collect_candidates(store)
