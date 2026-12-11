@@ -90,6 +90,7 @@ from harness.tools.base import (
     complete_structured,
     extract_json,
     stream_collected,
+    stream_structured,
     usage_add,
 )
 from harness.tools.registry import ToolRegistry
@@ -582,8 +583,9 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
     tier, temp, mt = WRITING_ROUTING["task.draft_review"]
     rprompt = prompts.render("task.draft_review",
                              **build_review_vars(ctx.materials, seq, body))
-    rdata, use, reason = await complete_structured(
-        llm, model=_tier_model(provider, tier), temperature=temp, max_tokens=mt,
+    rdata, use, reason = await stream_structured(
+        llm, model=resolve_task_model(settings, provider, "task.draft_review", tier),
+        temperature=temp, max_tokens=max(mt, resolve_max_tokens(len(rprompt))),
         prompt=rprompt, extract=_extract_obj)
     _add(use)
     if rdata is None:

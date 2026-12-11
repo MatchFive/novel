@@ -489,8 +489,10 @@ WRITING_ROUTING: dict[str, tuple[str, float, int]] = {
     "task.task_intake": ("standard", 0.3, 2048),
 }
 
-#: P57：写作类任务集——这些任务产出/改写正文，writing_provider 配置后走该 provider。
-#: 审核链（draft_review/draft_flavor_scan/auto_*）与规划链不在其列，保持门面 provider。
+#: P57：写作类任务集——这些任务产出/改写/审核正文，writing_provider 配置后走该 provider。
+#: draft_review 计入（P58 生产实锤）：MiniMax-M3 非流式审 19k 字全章提示词，8192 被思考吃光
+#: 报 starved、32768 撑爆 600s 超时（2026-12-11 实测）；deepseek-flash 流式 61s 返回 12 条有效审核。
+#: draft_flavor_scan 与规划链不在其列，保持门面 provider。
 #: check_fix_chapter 计入：它产出替换正文，留在 MiniMax 会把 deepseek 文声改回机器腔（裁决）。
 #: chapter_beats 计入（P57 增补，用户拍板）：细纲与正文关联性最大，拆细纲同走 writing_provider。
 #: auto_character_create/cast 计入（P57 增补，生产实锤）：M4 pro 在重 requirement 下连续
@@ -505,6 +507,7 @@ WRITING_PROVIDER_TASKS: frozenset[str] = frozenset({
     "task.chapter_beats",
     "task.auto_character_create",
     "task.auto_character_cast",
+    "task.draft_review",
 })
 
 

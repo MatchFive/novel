@@ -62,8 +62,13 @@ def make_llm():
             if isinstance(item, Exception):
                 raise item
             if body.get("stream"):
-                chunks = item["chunks"] if isinstance(item, dict) else [item]
-                usage = item.get("usage") if isinstance(item, dict) else None
+                if isinstance(item, dict):
+                    chunks, usage = item["chunks"], item.get("usage")
+                elif isinstance(item, tuple):
+                    content, usage = item
+                    chunks = [content]
+                else:
+                    chunks, usage = [item], None
                 sse = _sse_body(*chunks, usage=usage)
                 return httpx.Response(200, content=sse,
                                       headers={"Content-Type": "text/event-stream"})
@@ -141,13 +146,13 @@ EXTRACT_OK = json.dumps({"events": [], "character_events": [], "info_updates": [
 
 def default_router(body):
     prompt = body["messages"][-1]["content"]
+    if "【待审正文】" in prompt:
+        return REVIEW_PASS, U(3, 4)
     if body.get("stream"):
         assert "【任务】" in prompt and "只写" in prompt   # 逐拍锁在场
         return {"chunks": draft_chunks(), "usage": U(5, 10)}
     if "【资源目录（可挑选的内容）】" in prompt:
         return SELECT_OK, U(1, 2)
-    if "【待审正文】" in prompt:
-        return REVIEW_PASS, U(3, 4)
     if "你是 AI 腔侦察员" in prompt:                      # task.draft_flavor_scan（P47-2 前置味检）
         return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
     if "你是小说记忆整理员" in prompt:                      # task.memory_extract（P4 挂点）
@@ -372,7 +377,7 @@ async def test_stream_starved_failure_line_uses_deterministic_label(store, make_
 
 
 async def test_review_timeout_note_uses_call_failed_label(store, make_llm):
-    """complete_structured 路径 httpx.ReadTimeout → 成功行注「审核未完成（调用失败）」、
+    """stream_structured 路径 httpx.ReadTimeout → 成功行注「审核未完成（调用失败）」、
     观测全文零瞬时词；审核超时降级不阻断落盘。"""
     write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
 
@@ -387,8 +392,7 @@ async def test_review_timeout_note_uses_call_failed_label(store, make_llm):
     result = await run_tool(store, llm, collector, {"plot_id": "1-1"})
     assert "审核未完成（调用失败）" in result.text
     n_review = sum(1 for b in calls
-                   if not b.get("stream")
-                   and "【待审正文】" in b["messages"][-1]["content"])
+                   if "【待审正文】" in b["messages"][-1]["content"])
     assert n_review == 1                                 # timeout 不重试
     _assert_no_transient_markers(result.text)
     assert store.read_chapter(1).meta["status"] == "done"
@@ -405,6 +409,11 @@ FLAVOR_MIDDLES = ["明亮", "晃眼", "刺眼", "灼目", "白炽", "耀眼",
 FLAVOR_UNITS = "".join(f"那么{m}，那么刺眼。" for m in FLAVOR_MIDDLES)
 
 
+def _vary(prefix: str, n: int = 4) -> str:
+    """生成 n 句非逐字重复的干净叙述（P58 段落复读规则下，逐字×4 会被判为复读）。"""
+    return "".join(f"第{k}句{prefix}" for k in range(1, n + 1))
+
+
 async def test_blocking_revise_and_deaify_snapshot_reflects_final(store, make_llm):
     """blocking → revise 一轮收敛 → deaify 定点落地：快照 deaified=True 且
     flavor_score/flavor_items 是对终稿独立 detect 的值（去味前旧分不得进快照）；
@@ -413,20 +422,13 @@ async def test_blocking_revise_and_deaify_snapshot_reflects_final(store, make_ll
     from harness.writing.flavor import detect
 
     write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
-    beat1 = "甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。" * 4 + FLAVOR_UNITS
-    beat2 = "乙在河边生起火，把湿透的衣角凑近火苗。" * 4
-    beat1_new = "丙从林间转出来，刀鞘敲在树干上，惊起一片宿鸟。" * 4 + FLAVOR_UNITS
+    beat1 = _vary("甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。") + FLAVOR_UNITS
+    beat2 = _vary("乙在河边生起火，把湿透的衣角凑近火苗。")
+    beat1_new = _vary("丙从林间转出来，刀鞘敲在树干上，惊起一片宿鸟。") + FLAVOR_UNITS
     state = {"draft_stream": 0, "review": 0}
 
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
-            if "【要改的这一拍】" in prompt:               # revise 按拍重写
-                return {"chunks": [beat1_new], "usage": U(5, 10)}
-            assert "【任务】" in prompt and "只写" in prompt
-            which = state["draft_stream"]
-            state["draft_stream"] += 1
-            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
         if "【待审正文】" in prompt:
             state["review"] += 1
             if state["review"] == 1:                        # 初审：1 条 blocking（rewrite 类）
@@ -434,6 +436,13 @@ async def test_blocking_revise_and_deaify_snapshot_reflects_final(store, make_ll
                          "issue": "节奏拖沓", "suggestion": "加快"}
                 return json.dumps({"pass": False, "issues": [issue]}, ensure_ascii=False), U(3, 4)
             return json.dumps({"pass": True, "issues": []}, ensure_ascii=False), U(3, 4)  # 复审通过
+        if body.get("stream"):
+            if "【要改的这一拍】" in prompt:               # revise 按拍重写
+                return {"chunks": [beat1_new], "usage": U(5, 10)}
+            assert "【任务】" in prompt and "只写" in prompt
+            which = state["draft_stream"]
+            state["draft_stream"] += 1
+            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
         if "【被点名的片段】" in prompt:                     # deaify 定点：12 条全落地
             edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
@@ -505,9 +514,9 @@ async def test_write_three_chapters_happy_path(store, make_llm):
             assert payload["pass_review"] is True
             assert payload["words"] > 0
             assert payload["memory_status"] == "extracted"
-    # 每章 select 1 + beats 2 + review 1 + 味检 1 + 记忆提取 1：流式 6 + 非流式 12
+    # 每章 select 1 + beats 2 + review 1 + 味检 1 + 记忆提取 1：流式 9 + 非流式 9（P58 审核改流式）
     n_stream = sum(1 for b in calls if b.get("stream"))
-    assert n_stream == 6 and len(calls) - n_stream == 12
+    assert n_stream == 9 and len(calls) - n_stream == 9
     assert result.usage is not None
 
 
@@ -532,8 +541,7 @@ async def test_review_bad_json_defaults_pass_but_detect_runs(store, make_llm):
     assert data["issues"] == []
     assert isinstance(data["flavor_score"], (int, float))  # detect 照常跑、进快照
     n_review = sum(1 for b in calls
-                   if not b.get("stream")
-                   and "【待审正文】" in b["messages"][-1]["content"])
+                   if "【待审正文】" in b["messages"][-1]["content"])
     assert n_review == 2                                   # 解析失败扩额恰好重试一次
     assert "审核未完成" in result.text                        # 观测如实注
 
@@ -548,7 +556,8 @@ async def test_mid_chapter_stream_failure_stops_cleanly(store, make_llm):
     state = {"stream": 0}
 
     def router(body):
-        if body.get("stream"):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream") and "【任务】" in prompt:
             state["stream"] += 1
             if state["stream"] == 3:                       # 第 2 章第 1 拍
                 return httpx.ConnectError("boom")
@@ -589,7 +598,7 @@ async def test_no_beats_chapter_skipped_and_noted(store, make_llm):
     two = store.read_chapter(2)                            # 跳过的章原样保留
     assert two.meta["status"] == "planned" and two.body == ""
     n_stream = sum(1 for b in calls if b.get("stream"))
-    assert n_stream == 1                                   # 只写了第1章正文
+    assert n_stream == 2                                   # 第1章正文 1 拍 + 审核 1 次（P58 审核流式）
 
 
 async def test_seq_range_clamp_reported(store, make_llm):
@@ -639,7 +648,7 @@ async def test_pass_not_serious_skips_deaify(store, make_llm):
                       .read_text(encoding="utf-8"))
     assert snap["deaified"] is False
     n_stream = sum(1 for b in calls if b.get("stream"))
-    assert n_stream == 2 and len(calls) == 6               # select 1 + stream 2 + review 1 + 味检 1 + 提取 1
+    assert n_stream == 3 and len(calls) == 6               # select 1 + beats 2 + review 1 + 味检 1 + 提取 1
 
 
 async def test_memory_extract_failure_noted_but_chapter_succeeds(store, make_llm):
@@ -688,12 +697,6 @@ async def test_memory_extract_reruns_after_revise_and_deaify(store, make_llm):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
-            if "【要改的这一拍】" in prompt:               # revise 按拍重写
-                return {"chunks": [beat1_new], "usage": U(5, 10)}
-            which = state["draft"]
-            state["draft"] += 1
-            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
         if "【待审正文】" in prompt:
             state["review"] += 1
             if state["review"] == 1:                        # 初审：1 条 blocking（rewrite 类）
@@ -701,6 +704,12 @@ async def test_memory_extract_reruns_after_revise_and_deaify(store, make_llm):
                          "issue": "节奏拖沓", "suggestion": "加快"}
                 return json.dumps({"pass": False, "issues": [issue]}, ensure_ascii=False), U(3, 4)
             return REVIEW_PASS, U(3, 4)                     # 复审通过
+        if body.get("stream"):
+            if "【要改的这一拍】" in prompt:               # revise 按拍重写
+                return {"chunks": [beat1_new], "usage": U(5, 10)}
+            which = state["draft"]
+            state["draft"] += 1
+            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
         if "【被点名的片段】" in prompt:                     # deaify 定点：12 条全落地
             edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
@@ -1014,12 +1023,12 @@ async def test_backref_block_injected_into_draft_context(store, make_llm):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
         if body.get("stream"):
             return {"chunks": draft_chunks(), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return select_kw, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
         if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
@@ -1130,19 +1139,13 @@ async def test_write_plot_usage_includes_extraction(store, make_llm):
 async def test_write_plot_usage_includes_revise_and_deaify(store, make_llm):
     """revise / deaify 的子调用 usage 也并入 ToolResult.usage（各段之和）。"""
     write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
-    beat1 = "甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。" * 4 + FLAVOR_UNITS
-    beat2 = "乙在河边生起火，把湿透的衣角凑近火苗。" * 4
-    beat1_new = "丙从林间转出来，刀鞘敲在树干上，惊起一片宿鸟。" * 4 + FLAVOR_UNITS
+    beat1 = _vary("甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。") + FLAVOR_UNITS
+    beat2 = _vary("乙在河边生起火，把湿透的衣角凑近火苗。")
+    beat1_new = _vary("丙从林间转出来，刀鞘敲在树干上，惊起一片宿鸟。") + FLAVOR_UNITS
     state = {"draft": 0, "review": 0}
 
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
-            if "【要改的这一拍】" in prompt:               # revise 按拍重写
-                return {"chunks": [beat1_new], "usage": U(5, 10)}
-            which = state["draft"]
-            state["draft"] += 1
-            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
         if "【待审正文】" in prompt:
             state["review"] += 1
             if state["review"] == 1:                        # 初审：1 条 blocking（rewrite 类）
@@ -1150,6 +1153,12 @@ async def test_write_plot_usage_includes_revise_and_deaify(store, make_llm):
                          "issue": "节奏拖沓", "suggestion": "加快"}
                 return json.dumps({"pass": False, "issues": [issue]}, ensure_ascii=False), U(3, 4)
             return REVIEW_PASS, U(3, 4)                     # 复审通过
+        if body.get("stream"):
+            if "【要改的这一拍】" in prompt:               # revise 按拍重写
+                return {"chunks": [beat1_new], "usage": U(5, 10)}
+            which = state["draft"]
+            state["draft"] += 1
+            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
         if "【被点名的片段】" in prompt:                     # deaify 定点：12 条全落地
             edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
@@ -1180,10 +1189,10 @@ async def test_write_plot_observation_unchanged(store, make_llm):
         chapter(2, "题二", beats("二之起", "二之承"), plot_id="1-2"),
         chapter(3, "题三", beats("三之起"), plot_id="1-3"),
     ])
-    beat1 = "甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。" * 4
-    beat2 = "乙在河边生起火，把湿透的衣角凑近火苗。" * 4
-    beat1_new = "丙从林间转出来，刀鞘敲在树干上，惊起一片宿鸟。" * 4
-    beat3 = "甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。" * 4 + FLAVOR_UNITS
+    beat1 = _vary("甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。")
+    beat2 = _vary("乙在河边生起火，把湿透的衣角凑近火苗。")
+    beat1_new = _vary("丙从林间转出来，刀鞘敲在树干上，惊起一片宿鸟。")
+    beat3 = _vary("甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。") + FLAVOR_UNITS
 
     def _router(*, drafts, blocking_first=False, extract_fail_from=1):
         """drafts: 逐拍稿序列（每项是一拍的 chunk 列表）；blocking_first: 初审给 1 条
@@ -1193,12 +1202,6 @@ async def test_write_plot_observation_unchanged(store, make_llm):
 
         def router(body):
             prompt = body["messages"][-1]["content"]
-            if body.get("stream"):
-                if "【要改的这一拍】" in prompt:           # revise 按拍重写
-                    return {"chunks": [beat1_new], "usage": U(5, 10)}
-                which = state["draft"]
-                state["draft"] += 1
-                return {"chunks": drafts[which % len(drafts)], "usage": U(5, 10)}
             if "【待审正文】" in prompt:
                 state["review"] += 1
                 if blocking_first and state["review"] == 1:
@@ -1207,6 +1210,12 @@ async def test_write_plot_observation_unchanged(store, make_llm):
                     return (json.dumps({"pass": False, "issues": [issue]}, ensure_ascii=False),
                             U(3, 4))
                 return REVIEW_PASS, U(3, 4)
+            if body.get("stream"):
+                if "【要改的这一拍】" in prompt:           # revise 按拍重写
+                    return {"chunks": [beat1_new], "usage": U(5, 10)}
+                which = state["draft"]
+                state["draft"] += 1
+                return {"chunks": drafts[which % len(drafts)], "usage": U(5, 10)}
             if "【被点名的片段】" in prompt:               # deaify 定点：12 条全落地
                 edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
                 return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
@@ -1323,6 +1332,8 @@ def _over_cap_router(state, *, rewrites):
     末项；Exception 实例 → 抛出）。审核恒通过（无逻辑问题，只有字数问题）。"""
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
         if body.get("stream"):
             if "【要改的这一拍】" in prompt:
                 out = rewrites[min(state["rewrite"], len(rewrites) - 1)]
@@ -1335,8 +1346,6 @@ def _over_cap_router(state, *, rewrites):
             return {"chunks": draft_chunks(2500), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
         if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
@@ -1419,15 +1428,15 @@ def _blocking_review_router(state):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
-            assert "【任务】" in prompt and "只写" in prompt
-            return {"chunks": draft_chunks(), "usage": U(5, 10)}
         if "【待审正文】" in prompt:
             state["review"] += 1
             if state["review"] == 1:
                 return json.dumps({"pass": False, "issues": [issue]},
                                   ensure_ascii=False), U(3, 4)
             return REVIEW_PASS, U(3, 4)
+        if body.get("stream"):
+            assert "【任务】" in prompt and "只写" in prompt
+            return {"chunks": draft_chunks(), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
         if "你是小说记忆整理员" in prompt:
@@ -1509,6 +1518,8 @@ def _p45_router(state, *, first_beat_chars, rewrite_outputs):
     【要改的这一拍】按 rewrite_outputs 队列依次出稿（Exception 实例 → 抛出）。"""
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
         if body.get("stream"):
             if "【要改的这一拍】" in prompt:               # task.draft_rewrite_beat
                 state.setdefault("rewrite_prompts", []).append(prompt)
@@ -1523,8 +1534,6 @@ def _p45_router(state, *, first_beat_chars, rewrite_outputs):
             return {"chunks": draft_chunks(n), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
         if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
@@ -1541,6 +1550,8 @@ async def test_flavor_scan_quotes_reach_deaify(store, make_llm):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
         if body.get("stream"):
             assert "【任务】" in prompt and "只写" in prompt
             state["draft"] += 1
@@ -1548,8 +1559,6 @@ async def test_flavor_scan_quotes_reach_deaify(store, make_llm):
                     "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是 AI 腔侦察员" in prompt:
             state["scan"] += 1
             return (json.dumps({"issues": [{"quote": "嘴唇抿成一条线",
@@ -1576,6 +1585,8 @@ async def test_truncated_beat_tail_repaired(store, make_llm):
     末个句末标点，notes 如实注记；拍1 完整不受影响。"""
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
         if body.get("stream"):
             assert "【任务】" in prompt and "只写" in prompt
             state["draft"] += 1
@@ -1584,8 +1595,6 @@ async def test_truncated_beat_tail_repaired(store, make_llm):
             return {"chunks": ["拍二开了场。写到一半断在句中，他转身就"], "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:
             return EXTRACT_OK, U(2, 3)
         if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）

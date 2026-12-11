@@ -7,9 +7,9 @@ from harness.writing import flavor
 
 RULE_NAMES_EXPECTED = [
     "否定对偶", "二元并置", "同构递进", "动作套话", "空泛副词", "弱化副词",
-    "书面套词", "总结升华", "能力宣告", "过渡套话",
+    "书面套词", "总结升华", "能力宣告", "过渡套话", "工程词泄漏", "格式残留",
     "短句金句化", "字数对不上", "字数元描述", "编号枚举",
-    "短句独段", "比喻堆叠", "机械复读", "句长过匀",
+    "短句独段", "比喻堆叠", "机械复读", "句长过匀", "段落复读",
 ]
 
 # 每条规则一条自造样例（必命中该规则；允许顺带命中别的规则）
@@ -31,7 +31,11 @@ SAMPLES: dict[str, str] = {
     "短句独段": "烫。\n字灭了。\n他转身走了。\n夜还长。",
     "比喻堆叠": "他跑得像风，站得像松，卧得像弓，坐得像钟。",
     "机械复读": "他揉太阳穴。太阳穴突突地跳。他按住太阳穴，太阳穴还是疼。",
-    "句长过匀": "他推开那扇斑驳的木门走了进去。" * 5,
+    "句长过匀": ("他推开那扇斑驳的木门走了进去。她合上那本厚重的旧书坐了下来。"
+                 "风穿过空旷的庭院吹动衣角。雨敲打着青石板路渐渐停息。远处传来悠长的钟声回荡山间。"),
+    "段落复读": "他敲了敲门，等了许久无人应答。廊下的风冷得刺骨。他敲了敲门，等了许久无人应答。",
+    "工程词泄漏": "按照细纲的安排，这里本该有个爽点，他却只觉得疲惫。",
+    "格式残留": "他推开那扇门，看见桌上放着**一封没有署名的信**，信封已经泛黄。",
 }
 
 
@@ -39,7 +43,7 @@ def test_constants():
     assert flavor.THRESHOLD == 6.0
     assert flavor.rule_names() == RULE_NAMES_EXPECTED
     assert len(flavor._SCORE_ONLY) == 11
-    assert len(flavor._SKIP_IN_QUOTE) == 4
+    assert len(flavor._SKIP_IN_QUOTE) == 5
     assert len(flavor.LEGIT_SAMPLES) == 5
 
 
@@ -80,7 +84,7 @@ def test_serious_true_with_actionable_hit():
 def test_legit_samples_never_hit_by_actionable_rules():
     # 误杀防线（附录 D.3）：可改写规则不命中任何合法样本
     actionable = set(flavor.rule_names()) - set(flavor._SCORE_ONLY)
-    assert len(actionable) == 7
+    assert len(actionable) == 10
     for sample in flavor.LEGIT_SAMPLES:
         report = flavor.detect(sample)
         bad = [h.rule for h in report.hits if h.rule in actionable]
@@ -144,3 +148,48 @@ def test_flavor_brief_truncates_long_quote():
                            start=2, end=2 + len(long_quote))
     out = flavor.flavor_brief("前缀" + long_quote + "后缀", [hit])
     assert out.startswith(f"1. 原文「{'长' * 40}…」")
+
+
+# ---------------------------------------------------------------- P58：开源方案调研落地
+
+def test_short_run_exempts_dialogue():
+    """oh-story-claudecode 纪律：紧张对白里的连续短句是好笔法，不是「金句化」。
+    外部审核盛赞的「谁抖了？／没抖，我看错了。」不得再被误判。"""
+    text = "瑟琳抱着卷宗，指节压得发白。\n“谁抖了？”\n“没抖，我看错了。”\n“那就好。”\n他没再追问。"
+    hits = [h for h in flavor.detect(text).hits if h.rule == "短句金句化"]
+    assert hits == []
+    # 旁白里的连续短句仍照判
+    narration = "不是感激。是算账。那眼神他认得。"
+    assert "短句金句化" in {h.rule for h in flavor.detect(narration).hits}
+
+
+def test_paragraph_repeat_catches_cross_paragraph_and_adjacent():
+    """跨段复述同一整句（P57 过细细纲导致同一信息写两遍）→ 命中可改写的段落复读。"""
+    s = "文书司只要一个随行的抄录员"
+    text = f"“{s}。”陈既明把那枚铜印推了回去。\n\n院外传来两声梆子响。\n\n“{s}。”他重复了一遍。"
+    rep = flavor.detect(text)
+    hits = [h for h in rep.hits if h.rule == "段落复读"]
+    assert len(hits) == 1
+    assert hits[0].score_only is False
+    # 紧邻整句复读
+    adj = "他站在廊下停住了脚步。他站在廊下停住了脚步。风从巷口灌进来。"
+    assert "段落复读" in {h.rule for h in flavor.detect(adj).hits}
+    # 短称呼/短句复读不误报（<10 实义字）
+    short = "他点头。好。她转身。好。"
+    assert "段落复读" not in {h.rule for h in flavor.detect(short).hits}
+
+
+def test_engineering_leak_ignores_dialogue():
+    """细纲/伏笔/本章等工程词漏进旁白即报；对白里聊「这局人设」不判。"""
+    assert "工程词泄漏" in {h.rule for h in flavor.detect("这里埋下一个伏笔。").hits}
+    assert "工程词泄漏" not in {h.rule for h in flavor.detect("“他就是这种人设，改不了。”她说。").hits}
+
+
+@pytest.mark.parametrize("phrase", [
+    "指尖泛白", "心跳漏了一拍", "眼中闪过一丝冷意", "那一刻他终于意识到",
+    "嘴角勾起一抹弧度", "时间仿佛静止", "他不由得后退半步",
+])
+def test_novel_humanize_cliches_hit_action_phrase(phrase):
+    """novel-humanize 小说模板句黑名单：旁白里的高频套话并入动作套话。"""
+    report = flavor.detect(f"雨敲着窗棂，他{phrase}，半晌没出声。")
+    assert "动作套话" in {h.rule for h in report.hits}

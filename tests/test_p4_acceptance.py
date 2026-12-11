@@ -105,8 +105,12 @@ def make_llm(router):
         if isinstance(item, Exception):
             raise item
         if body.get("stream"):
-            chunks = item["chunks"] if isinstance(item, dict) else [item]
-            usage = item.get("usage") if isinstance(item, dict) else None
+            if isinstance(item, dict):
+                chunks, usage = item["chunks"], item.get("usage")
+            elif isinstance(item, tuple):
+                chunks, usage = [item[0]], item[1]
+            else:
+                chunks, usage = [item], None
             return httpx.Response(200, content=_sse_body(*chunks, usage=usage),
                                   headers={"Content-Type": "text/event-stream"})
         content, usage = item if isinstance(item, tuple) else (item, None)
@@ -216,6 +220,8 @@ def writing_router(extract_for, select=SELECT_OK):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
         if body.get("stream"):
             assert "【任务】" in prompt and "只写" in prompt   # 逐拍锁在场
             router.state["n"] += 1
@@ -223,8 +229,6 @@ def writing_router(extract_for, select=SELECT_OK):
                     "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return select, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是 AI 腔侦察员" in prompt:                      # task.draft_flavor_scan（P47-2 前置味检）
             return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # task.memory_extract（P4 挂点）
@@ -342,8 +346,8 @@ async def test_next_chapter_sees_prev_memory_and_state(tmp_path):
     result = await run_write(store, llm, events)
     assert "成功 2 章" in result.text
 
-    stream_calls = [b for b in calls if b.get("stream")]
-    assert len(stream_calls) == 4                               # 两章各两拍
+    stream_calls = [b for b in calls if b.get("stream") and "【任务】" in b["messages"][-1]["content"]]
+    assert len(stream_calls) == 4                               # 两章各两拍（不含审核流式）
     for body in stream_calls[2:]:                               # 第 2 章的两拍提示词
         prompt = body["messages"][-1]["content"]
         assert "第2章第1拍" in prompt or "第2章第2拍" in prompt   # 锁定第 2 章的上下文
@@ -426,6 +430,8 @@ async def test_backreference_locates_chapter_and_quote(tmp_path):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
         if body.get("stream"):
             assert "【任务】" in prompt and "只写" in prompt
             state["n"] += 1
@@ -434,8 +440,6 @@ async def test_backreference_locates_chapter_and_quote(tmp_path):
             return {"chunks": draft_chunks(f"回{state['n']}号"), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是 AI 腔侦察员" in prompt:                      # task.draft_flavor_scan（P47-2 前置味检）
             return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # 记忆提取照常（不经回指断言）
@@ -459,7 +463,7 @@ async def test_backreference_locates_chapter_and_quote(tmp_path):
         assert all(needle in quote for _, quote in hits)
 
     # 口径二：write_plot 全链的【伏笔回指】块（第 2 章细纲点名青铜灯）
-    stream_calls = [b for b in calls if b.get("stream")]
+    stream_calls = [b for b in calls if b.get("stream") and "【任务】" in b["messages"][-1]["content"]]
     prompt = stream_calls[2]["messages"][-1]["content"]         # 第 2 章第 1 拍
     assert "第2章第1拍" in prompt
     assert "【伏笔回指】" in prompt

@@ -92,7 +92,7 @@ def make_settings():
 
 SELECT_OK = json.dumps({"world_titles": [], "character_names": [],
                         "keywords": [], "need_web": []}, ensure_ascii=False)
-REVIEW_PASS = json.dumps({"pass": True, "issues": []}, ensure_ascii=False)
+REVIEW_PASS = {"chunks": [json.dumps({"pass": True, "issues": []}, ensure_ascii=False)]}  # P58 审核改流式
 FLAVOR_SCAN_OK = json.dumps({"issues": []}, ensure_ascii=False)  # task.draft_flavor_scan（P47-2）
 EXTRACT_OK = json.dumps({"events": [], "character_events": [], "info_updates": [],
                          "promise_updates": [],
@@ -205,7 +205,7 @@ def test_write_plot_partial_ok(store):
     assert store.read_chapter(1).meta["status"] == "done"    # 成功章落库
     assert store.read_chapter(2).meta["status"] == "planned"  # 失败章不动
     assert state.stats["effective_steps"] == 2        # write_plot 部分成功步 + finish 步
-    assert len(llm.stream_calls) == 3                 # ch1 一拍 + ch2 starved×2
+    assert len(llm.stream_calls) == 4                 # ch1 一拍 + ch1 审核 + ch2 starved×2
 
 
 def test_write_plot_transient(store):

@@ -34,7 +34,11 @@ MATERIALS = {"world_entries": "", "cast_cards": "", "pov_memories": "",
 
 # 去味正文：FILLER 干净；12 个「那么XX，那么刺眼。」变体 = 二元并置 ×12（可改写命中；
 # targets() 按 (rule, quote) 去重，故引文必须两两不同），分数 ≫ THRESHOLD(6) → serious。
-FILLER = "山道崎岖，他一步一步往上走，火把照亮脚边的碎石。" * 20
+def _filler(n: int = 20) -> str:
+    return "".join(f"第{k}段山道崎岖，他一步一步往上走，火把照亮脚边的碎石。" for k in range(1, n + 1))
+
+
+FILLER = _filler()
 #: 一句**确定性检测完全不认**的话（用来说明「审核判出 ai_flavor」这个独立信号）
 QUOTE = "他的眼眶忽然有些发热，视线模糊了一瞬。"
 _MIDDLES = ["明亮", "晃眼", "刺眼", "灼目", "白炽", "耀眼",
@@ -73,8 +77,13 @@ def make_llm():
             if isinstance(item, Exception):
                 raise item
             if body.get("stream"):
-                chunks = item["chunks"] if isinstance(item, dict) else [item]
-                usage = item.get("usage") if isinstance(item, dict) else None
+                if isinstance(item, dict):
+                    chunks, usage = item["chunks"], item.get("usage")
+                elif isinstance(item, tuple):
+                    content, usage = item
+                    chunks = [content]
+                else:
+                    chunks, usage = [item], None
                 return httpx.Response(200, content=_sse_body(*chunks, usage=usage),
                                       headers={"Content-Type": "text/event-stream"})
             content, usage = item if isinstance(item, tuple) else (item, None)
@@ -135,11 +144,11 @@ async def test_replace_issue_already_applied_at_review(store, make_llm):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return review_json([])
         if body.get("stream"):
             assert "【要改的这一拍】" in prompt      # 只剩 rewrite 意见进按拍重写
             return {"chunks": [B1_NEW]}
-        if "【待审正文】" in prompt:
-            return review_json([])
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, calls = make_llm(router)
@@ -148,18 +157,18 @@ async def test_replace_issue_already_applied_at_review(store, make_llm):
     assert new_body == B1_NEW + B2                 # 替换引文未污染正文
     assert count == 1 and re_blocking == [] and re_issues == []
     assert new_spans[1][0] == len(B1_NEW)
-    assert sum(1 for b in calls if b.get("stream")) == 1   # replace 零 LLM、无多余调用
+    assert sum(1 for b in calls if b.get("stream")) == 2   # 1 次重写 + 1 次流式复审（P58）
 
 
 async def test_beat_rewrite_splices_and_keeps_spans(store, make_llm):
     """可定位 issue → 只换该拍：其它拍逐字不动、spans 平移后仍逐字覆盖全文。"""
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return review_json([])
         if body.get("stream"):
             assert "【要改的这一拍】" in prompt
             return {"chunks": [B1_NEW]}
-        if "【待审正文】" in prompt:
-            return review_json([])
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, _calls = make_llm(router)
@@ -177,10 +186,10 @@ async def test_beat_rewrite_too_short_keeps_original(store, make_llm):
     """<50% 守卫：改写稿过短视为截断残稿，保留原拍；复审同数 → 收敛守卫停。"""
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
-            return {"chunks": ["短。"]}
         if "【待审正文】" in prompt:
             return review_json([rw_issue("甲沿着山道")])
+        if body.get("stream"):
+            return {"chunks": ["短。"]}
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, _calls = make_llm(router)
@@ -196,17 +205,17 @@ async def test_convergence_guard_stops_when_not_strictly_decreasing(store, make_
 
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
-            return {"chunks": [B1_NEW]}
         if "【待审正文】" in prompt:
             return review_json(two)                # 两轮同数
+        if body.get("stream"):
+            return {"chunks": [B1_NEW]}
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, calls = make_llm(router)
     new_body, _spans, count, re_blocking, _ = await run_revise(store, llm, blocking=two)
     assert count == 1 and count < MAX_REVISE
     assert len(re_blocking) == 2
-    assert sum(1 for b in calls if b.get("stream")) == 1     # 只重写了一轮
+    assert sum(1 for b in calls if b.get("stream")) == 2   # 1 次重写 + 1 次流式复审（P58）
     # 计数未严格减少 ⇒ 该轮结果被弃用（seed best 跟踪：只收「问题更少」的版本）
     assert new_body == BODY and re_blocking == two
 
@@ -218,11 +227,11 @@ async def test_outline_issue_triggers_whole_and_truncation_guard(store, make_llm
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return review_json([outline])
         if body.get("stream"):
             assert "【待修正正文】" in prompt         # 整章重写锚点（非按拍）
             return {"chunks": ["太短。"]}
-        if "【待审正文】" in prompt:
-            return review_json([outline])
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, calls = make_llm(router)
@@ -230,7 +239,7 @@ async def test_outline_issue_triggers_whole_and_truncation_guard(store, make_llm
         store, llm, blocking=[outline], spans=None)
     assert new_body == BODY and new_spans is None    # <70% 保留原版
     assert count == 1 and len(re_blocking) == 1
-    assert sum(1 for b in calls if b.get("stream")) == 1
+    assert sum(1 for b in calls if b.get("stream")) == 2   # 1 次重写 + 1 次流式复审（P58）
 
 
 async def test_revise_round_llm_failure_keeps_original(store, make_llm):
@@ -262,11 +271,11 @@ async def test_length_over_prioritizes_whole_compression(store, make_llm):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return review_json([])
         if body.get("stream"):
             assert "【待修正正文】" in prompt       # 整章压缩锚点；按拍锚点出现即败
             return {"chunks": [compressed]}
-        if "【待审正文】" in prompt:
-            return review_json([])
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, calls = make_llm(router)
@@ -274,7 +283,7 @@ async def test_length_over_prioritizes_whole_compression(store, make_llm):
         store, llm, blocking=[rw_issue("甲沿着山道"), over])
     assert new_body == compressed
     assert count == 1 and re_blocking == []
-    assert sum(1 for b in calls if b.get("stream")) == 1   # 只整章压缩一次，无按拍
+    assert sum(1 for b in calls if b.get("stream")) == 2   # 1 次重写 + 1 次流式复审（P58）
 
 
 async def test_length_over_compression_rejects_truncated_draft(store, make_llm):
@@ -288,11 +297,11 @@ async def test_length_over_compression_rejects_truncated_draft(store, make_llm):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return review_json([over])           # 复审仍超顶（原稿没压下去）
         if body.get("stream"):
             assert "【待修正正文】" in prompt
             return {"chunks": [truncated]}
-        if "【待审正文】" in prompt:
-            return review_json([over])           # 复审仍超顶（原稿没压下去）
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, calls = make_llm(router)
@@ -300,7 +309,7 @@ async def test_length_over_compression_rejects_truncated_draft(store, make_llm):
         store, llm, blocking=[over], spans=None)
     assert new_body == BODY                        # 截断残稿被拒，保留原稿
     assert count == 1 and len(re_blocking) == 1
-    assert sum(1 for b in calls if b.get("stream")) == 1
+    assert sum(1 for b in calls if b.get("stream")) == 2   # 1 次重写 + 1 次流式复审（P58）
 
 
 def test_splice_edits_normalizes_boundary_punct():
@@ -367,7 +376,7 @@ async def test_deaify_max_tokens_floor_scales_with_input(store, make_llm):
     固定额度必饿死（finish=length 空产出 → 定点零落地/兜底白跑）。"""
     from harness.llm.policy import resolve_max_tokens
 
-    body = FLAVOR_BODY * 8                       # ~5000 字：兜底 prompt > 4096 → 地板 > 8192
+    body = _filler(130) + "".join(UNITS) * 8  # ~5000 字且 serious：兜底 prompt > 4096 → 地板 > 8192
     assert detect(body).serious
     seen = {}
 
@@ -397,7 +406,7 @@ async def test_deaify_scan_quote_edit_tolerates_tiny_score_noise(store, make_llm
     """P47-2 生产实锤（ch11）：味检/审核引文的语义修复 detect 看不见，改写引入的
     确定性微噪声（长章一处小命中 ≤0.2/千字）不应触发择优整轮回滚——否则定点
     名单越大越容易被 0.1 级抖动团灭。真回潮（词表级）远超此容差照拒。"""
-    body = FILLER * 20 + QUOTE                    # ~10000 字：一处权重 1 命中 ≈ +0.1/千字
+    body = _filler(300) + QUOTE               # ~10000 字：一处权重 1 命中 ≈ +0.1/千字
     rep = detect(body)
     assert not rep.serious                        # 只靠外部引文信号触发
     calls_n = {"n": 0}
@@ -583,11 +592,11 @@ async def test_revise_usage_accumulated(store, make_llm):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return review_json([]), {"prompt_tokens": 3, "completion_tokens": 4}
         if body.get("stream"):
             return {"chunks": [B1_NEW],
                     "usage": {"prompt_tokens": 5, "completion_tokens": 10}}
-        if "【待审正文】" in prompt:
-            return review_json([]), {"prompt_tokens": 3, "completion_tokens": 4}
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, _calls = make_llm(router)
@@ -606,11 +615,11 @@ async def test_revise_without_meter_behavior_unchanged(store, make_llm):
     """meter=None（默认）→ 与既有行为逐字相同：不记账、不改返回形状（5 元组）。"""
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return review_json([]), {"prompt_tokens": 3, "completion_tokens": 4}
         if body.get("stream"):
             return {"chunks": [B1_NEW],
                     "usage": {"prompt_tokens": 5, "completion_tokens": 10}}
-        if "【待审正文】" in prompt:
-            return review_json([]), {"prompt_tokens": 3, "completion_tokens": 4}
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, _calls = make_llm(router)

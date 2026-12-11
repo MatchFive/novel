@@ -28,7 +28,13 @@ from harness.llm.policy import resolve_max_tokens
 from harness.prompts.loader import PromptLoader
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.text import count_words
-from harness.tools.base import UsageMeter, complete_structured, extract_json, stream_collected
+from harness.tools.base import (
+    UsageMeter,
+    complete_structured,
+    extract_json,
+    stream_collected,
+    stream_structured,
+)
 from harness.writing.context import (
     build_deaify_edits_vars,
     build_deaify_vars,
@@ -360,8 +366,9 @@ async def _recheck(*, provider, llm, prompts, doc, materials, text: str,
     tier, temp, mt = WRITING_ROUTING["task.draft_review"]
     prompt = prompts.render("task.draft_review",
                             **build_review_vars(materials, doc.seq, text))
-    data, use, reason = await complete_structured(
-        llm, model=_model("task.draft_review", provider, tier), temperature=temp, max_tokens=mt,
+    data, use, reason = await stream_structured(
+        llm, model=_model("task.draft_review", provider, tier), temperature=temp,
+        max_tokens=max(mt, resolve_max_tokens(len(prompt))),
         prompt=prompt, extract=_extract_obj)
     if meter is not None:
         meter.add(use)   # usage 入账

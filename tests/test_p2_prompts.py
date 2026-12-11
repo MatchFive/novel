@@ -126,11 +126,13 @@ def test_chapter_beats_p57_humor_unleashed(loader):
     assert "允许细纲师在情节基调内设计吐槽/玩梗点" in t
 
 
-def test_chapter_beats_p57_fat_events(loader):
-    """P57 丰满化：event 必须四件套（开场画面/动作链/信息点/落点）到「只看这一拍就能
-    直接开写」的粒度；一句话概括式打回；笑点/伏笔要落成具体细节不许空标注。"""
+def test_chapter_beats_slim_events(loader):
+    """P57-18：细纲回归「人看的章节地图」——每拍 40~80 字写清谁/在哪/做了什么/结果
+    （+至多一个关键台词或伏笔），禁止 P57 四件套把细纲写成 2000+ 字分镜剧本；
+    保留 expected_words 与「此处应有笑点」禁令。"""
     t = loader.get("task.chapter_beats")
-    assert "直接开写 500~800 字正文" in t
-    assert "开场画面" in t and "动作链" in t and "信息点" in t and "落点" in t
-    assert "一句话概括式 event 一律不合格" in t
+    assert "40~80 字" in t
+    assert "400~700 字" in t
+    assert "四件套缺一不可" not in t
+    assert "直接开写 500~800 字正文" not in t
     assert "不许只写「此处应有笑点」" in t

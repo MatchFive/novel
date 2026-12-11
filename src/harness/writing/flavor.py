@@ -47,8 +47,12 @@ _PATTERN_RULES: list[tuple[str, re.Pattern[str], float, str, str, str]] = [
         r"深吸一口气|深吸了口气|屏住呼吸|勾起嘴角|扯出一抹|扬起嘴角|"
         r"瞳孔[^，。！？\n]{0,4}一缩|心头[^，。！？\n]{0,4}(?:一震|一紧)|身躯一震|"
         r"脊背[^，。！？\n]{0,4}(?:一凉|发凉)|后背发凉|头皮发麻|攥紧(?:了)?拳头|"
-        r"握紧了拳|环视(?:四周|一圈|整个)"),
-     0.5, "放之四海皆准的通用生理/动作镜头，换谁都能用", "深吸一口气／瞳孔一缩／勾起嘴角 这类动作套话",
+        r"握紧了拳|环视(?:四周|一圈|整个)|"
+        r"指尖(?:微微)?泛白|指节(?:微微)?泛白|心跳漏了一拍|眼中闪过一丝|"
+        r"嘴角(?:勾起|扯出|露出)[^，。！？\n]{0,10}弧度|"
+        r"(?:那一刻|那一瞬间|直到此刻)[^，。！？\n]{0,8}意识到|"
+        r"时间仿佛(?:静止|凝固)|仿佛时间(?:静止|凝固)|不由得"),
+     0.5, "放之四海皆准的通用生理/动作镜头，换谁都能用", "深吸一口气／瞳孔一缩／指尖泛白／心跳漏了一拍 这类动作套话",
      "换成该角色该情境特有的动作，不用通用镜头"),
     ("空泛副词", re.compile(
         r"极其|无比|万分|不由自主|不自觉地|情不自禁|仿佛整个世界"),
@@ -86,6 +90,15 @@ _PATTERN_RULES: list[tuple[str, re.Pattern[str], float, str, str, str]] = [
      0.4, ("议论文/总结报告的路标词（转念一想／总而言之／与此同时），是 AI 在组织段落"
            "而不是人在讲故事"), "转念一想／总而言之／与此同时 这类过渡套话",
      "删掉路标词，让动作与对话自己转折"),
+    # P58：参考 oh-story-claudecode /story-deslop 的 check-degeneration——细纲/工程词
+    # 漏进旁白是长文写作链最典型的「穿帮」；对白里聊「人设/伏笔」合法，故引号内不判。
+    ("工程词泄漏", re.compile(
+        r"细纲|情节点|卷纲|分镜脚本|本章|伏笔|爽点|人设|OOC|expected_words|target_words"),
+     2.0, ("写作工程词（细纲／本章／伏笔／人设等）漏进了正文旁白，读者直接出戏"),
+     "细纲／本章／伏笔／人设 等写作工程词", "改成故事世界内的说法，或直接删掉这句旁白"),
+    ("格式残留", re.compile(r"\*\*[^*\n]{1,80}\*\*"),
+     2.0, "Markdown 粗体标记（**…**）残留在小说正文里", "Markdown **粗体** 标记",
+     "删掉 ** 标记，只留正文文字"),
 ]
 
 
@@ -105,7 +118,7 @@ _SCORE_ONLY: frozenset[str] = frozenset({
 # 这些规则在**引号内**（人物对话/引文）不判：对话里的「不是…，是…」「轻轻地」是人物在说话，
 # 是自然汉语；只有旁白里的同款才是腔调。真实体检：一句正常对话因此被判 14.7/千字。
 _SKIP_IN_QUOTE: frozenset[str] = frozenset(
-    {"否定对偶", "弱化副词", "空泛副词", "过渡套话"})
+    {"否定对偶", "弱化副词", "空泛副词", "过渡套话", "工程词泄漏"})
 _QUOTED = re.compile(r"[「『“‘\"][^」』”’\"\n]{0,200}[」』”’\"]")
 
 
@@ -190,11 +203,12 @@ class FlavorReport:
         return out
 
 
-def _short_run_hits(text: str) -> list[FlavorHit]:
+def _short_run_hits(text: str, quoted: list[tuple[int, int]]) -> list[FlavorHit]:
     """连续 >= 3 个短句（实义长度 <=8）判为「短句金句化」。
 
     单独一个短句是好文笔；**连续成串**才是套路——「不是感激。是算账。」「那眼神埃文认得。」
-    这种被刻意拆碎、每句一断的强调节奏。
+    这种被刻意拆碎、每句一断的强调节奏。引号内的对白短句（「谁抖了？」「没抖，我看错了。」）
+    是人物说话的呼吸节奏，不参与判定（oh-story-claudecode 纪律）。
     """
     hits: list[FlavorHit] = []
     run: list[str] = []
@@ -212,6 +226,10 @@ def _short_run_hits(text: str) -> list[FlavorHit]:
                 end=run_end))
 
     for m in _SENTENCE.finditer(text):
+        if _inside_quote(m.start(), quoted):
+            flush()
+            run = []
+            continue
         piece = m.group()
         if len(_TRIM.sub("", piece)) <= _SHORT_MAX:
             if not run:
@@ -222,6 +240,42 @@ def _short_run_hits(text: str) -> list[FlavorHit]:
             flush()
             run = []
     flush()
+    return hits
+
+
+_DUP_MIN_CHARS = 10       # 跨段复读句子的实义长度门槛（短称呼/语气词复读是正常对话）
+_DUP_MAX_HITS = 3
+
+
+def _duplicate_sentence_hits(text: str) -> list[FlavorHit]:
+    """P58 跨段复读：同一整句（实义 ≥10 字）在非紧邻处逐字重现，或紧邻整句复读。
+
+    生产实锤（-4 第 1 章）：过细的章节细纲把同一信息写进多拍，正文逐拍生成时把
+    「文书司只要一个随行抄录员」「叫我灰羽」等原样写了两三遍；紧接相邻的整句复读
+    则是模型退化。偶发的短台词回扣不判（门槛 10 字）。
+    """
+    hits: list[FlavorHit] = []
+    seen: dict[str, int] = {}
+    prev_norm = ""
+    for m in _SENTENCE.finditer(text):
+        piece = m.group()
+        norm = _TRIM.sub("", piece)
+        if len(norm) >= _DUP_MIN_CHARS:
+            adjacent = norm == prev_norm
+            if adjacent or norm in seen:
+                hits.append(FlavorHit(
+                    rule="段落复读",
+                    quote=piece.strip(), start=m.start(), end=m.end(),
+                    weight=2.0 if adjacent else 1.5,
+                    analysis=("紧邻整句原样重复" if adjacent else "同一整句跨段原样重现")
+                             + "——同一信息/动作被换段复述，属于生成退化或细纲信息重复",
+                    fix=_generic_fix("逐字复述前文已出现过的完整句子",
+                                     "保留首次出现的那次，删掉重复句；若需承接情节，改写为新的动作或信息"),
+                    score_only=False))
+                if len(hits) >= _DUP_MAX_HITS:
+                    return hits
+            seen.setdefault(norm, m.start())
+        prev_norm = norm
     return hits
 
 
@@ -468,7 +522,8 @@ def detect(text: str) -> FlavorReport:
             hits.append(FlavorHit(rule=name, quote=m.group(), start=m.start(),
                                   weight=weight, analysis=analysis, fix=fix,
                                   score_only=name in _SCORE_ONLY, end=m.end()))
-    hits.extend(_short_run_hits(text))
+    hits.extend(_short_run_hits(text, quoted))
+    hits.extend(_duplicate_sentence_hits(text))
     hits.extend(_char_count_hits(text))
     hits.extend(_numbered_hits(text))
     hits.extend(_short_para_hits(text))
@@ -494,15 +549,14 @@ LEGIT_SAMPLES: list[str] = [
 
 
 def rule_names() -> list[str]:
-    """当前生效的**全部规则名**（18 条，与附录 D 表一一对应）。
+    """当前生效的**全部规则名**（21 条）。
 
     经验库用它避免把新候选归纳成一条已存在的规则；测试也靠它守住「规则清单不漂移」。
-    函数式规则的名称是硬编码的 `FlavorHit(rule=...)` 字面量，
-    这里与附录 D 表同步维护（改动规则时两处一起改）。
+    函数式规则的名称是硬编码的 `FlavorHit(rule=...)` 字面量，这里与代码同步维护。
     """
     return [r[0] for r in _PATTERN_RULES] + [
         "短句金句化", "字数对不上", "字数元描述", "编号枚举",
-        "短句独段", "比喻堆叠", "机械复读", "句长过匀",
+        "短句独段", "比喻堆叠", "机械复读", "句长过匀", "段落复读",
     ]
 
 

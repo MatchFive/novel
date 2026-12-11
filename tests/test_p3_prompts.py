@@ -114,3 +114,17 @@ def test_draft_continue_p57_human_voice_sections(loader):
     # 用词规范必须点名禁用的文艺缩略名词（旧痕/痕迹/眸光/气息）
     for banned in ("旧痕", "痕迹", "眸光", "气息"):
         assert banned in text
+
+
+def test_p58_anti_repetition_and_meme_prompts(loader):
+    """P58（-4 第 1 章外部审核 + 开源调研）：续写/去味/审核三端固化信息去重、
+    现代梗不解释、高压真实失措与工程词残留禁令。"""
+    cont = loader.get("task.draft_continue")
+    for kw in ("同一信息只说一次", "禁止换角度复述", "不解释笑点", "生理失措"):
+        assert kw in cont, f"draft_continue 缺少 {kw}"
+    dea = loader.get("task.draft_deaify")
+    for kw in ("保留首次出现", "工程词", "**"):
+        assert kw in dea, f"draft_deaify 缺少 {kw}"
+    rev = loader.get("task.draft_review")
+    for kw in ("跨段复读", "解释机件", "工程词泄漏"):
+        assert kw in rev, f"draft_review 缺少 {kw}"

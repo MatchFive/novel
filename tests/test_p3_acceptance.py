@@ -106,8 +106,12 @@ def make_llm(router):
         if isinstance(item, Exception):
             raise item
         if body.get("stream"):
-            chunks = item["chunks"] if isinstance(item, dict) else [item]
-            usage = item.get("usage") if isinstance(item, dict) else None
+            if isinstance(item, dict):
+                chunks, usage = item["chunks"], item.get("usage")
+            elif isinstance(item, tuple):
+                chunks, usage = [item[0]], item[1]
+            else:
+                chunks, usage = [item], None
             return httpx.Response(200, content=_sse_body(*chunks, usage=usage),
                                   headers={"Content-Type": "text/event-stream"})
         content, usage = item if isinstance(item, tuple) else (item, None)
@@ -148,6 +152,8 @@ def good_router():
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
         if body.get("stream"):
             if "【要改的这一拍】" in prompt:               # P45 task.draft_rewrite_beat
                 state["rw"] += 1
@@ -158,8 +164,6 @@ def good_router():
             return {"chunks": draft_chunks(f"稿{state['n']}号"), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # task.memory_extract（P4 挂点）
             return EXTRACT_OK, U(2, 3)
         if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
@@ -224,8 +228,8 @@ async def test_full_chain_three_chapters(tmp_path):
         assert isinstance(snap["flavor_score"], (int, float))
         assert isinstance(snap["flavor_items"], list) and snap["at"]
     # 调用序：逐章 select 1 + 逐拍 stream 2 + review 1 + 味检 1 + 记忆提取 1 → 非流式 12；
-    # P45：拍1（预算 750）每章触发 3 次重写（回稿更长全被弃用）→ 流式 6 + 3×3 = 15
-    assert len(stream_calls) == 15 and len(calls) - len(stream_calls) == 12
+    # P45：拍1（预算 750）每章触发 3 次重写（回稿更长全被弃用）→ 流式 6 + 3×3 + 3 审核 = 18
+    assert len(stream_calls) == 18 and len(calls) - len(stream_calls) == 9
     assert result.usage is not None
 
     # 事件（events.log 实文件）：draft_progress 之外 chapter_start/done 交替、seq 递增
@@ -265,14 +269,14 @@ async def test_replace_fix_zero_llm(tmp_path):
 
     def router(body):
         prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return json.dumps({"pass": False, "issues": [issue]}, ensure_ascii=False), U(3, 4)
         if body.get("stream"):
             state = router_state
             state["n"] += 1
             return {"chunks": draft_chunks(f"修{state['n']}号"), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
-        if "【待审正文】" in prompt:
-            return json.dumps({"pass": False, "issues": [issue]}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # 记忆提取（P4 挂点）
             return EXTRACT_OK, U(2, 3)
         if "你是 AI 腔侦察员" in prompt:                  # task.draft_flavor_scan（P47-2 前置味检）
@@ -295,10 +299,9 @@ async def test_replace_fix_zero_llm(tmp_path):
     # 只出现 1 次）、无按拍重写（stream 全在 review 之前）
     assert len(calls) == 6
     n_stream = sum(1 for b in calls if b.get("stream"))
-    assert n_stream == 2
+    assert n_stream == 3
     review_idx = next(i for i, b in enumerate(calls)
-                      if not b.get("stream")
-                      and "【待审正文】" in b["messages"][-1]["content"])
+                      if "【待审正文】" in b["messages"][-1]["content"])
     assert review_idx == len(calls) - 3                   # review 后是味检+记忆提取（无复审/重写）
     evs = [e for e in read_events(store) if e["kind"] != "draft_progress"]
     assert [e["kind"] for e in evs] == ["chapter_start", "chapter_done"]
@@ -311,21 +314,14 @@ async def test_blocking_beat_rewrite_then_deaify(tmp_path):
     """blocking（rewrite）→ 按拍重写一轮收敛 → detect serious → 定点去味分数降 →
     chapter_revised 事件 + 快照 flavor 分 == 终稿独立 detect 分（去味前旧分不得进快照）。"""
     store = build_store(tmp_path, [chapter(1, "题一", [beat("一之起"), beat("一之承")])])
-    beat1 = "甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。" * 4 + FLAVOR_UNITS
-    beat2 = "乙在河边生起火，把湿透的衣角凑近火苗。" * 4
-    beat1_new = "丙从林间转出来，刀鞘敲在树干上，惊起一片宿鸟。" * 4 + FLAVOR_UNITS
+    beat1 = "".join(f"第{k}句甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。" for k in range(1, 5)) + FLAVOR_UNITS
+    beat2 = "".join(f"第{k}句乙在河边生起火，把湿透的衣角凑近火苗。" for k in range(1, 5))
+    beat1_new = "".join(f"第{k}句丙从林间转出来，刀鞘敲在树干上，惊起一片宿鸟。" for k in range(1, 5)) + FLAVOR_UNITS
     revised_body = beat1_new + beat2                        # normalize_edges 无损耗的预期修订稿
     state = {"draft": 0, "review": 0, "edits": 0}
 
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
-            if "【要改的这一拍】" in prompt:               # 按拍重写（logic 问题定位到第 1 拍）
-                return {"chunks": [beat1_new], "usage": U(5, 10)}
-            assert "【任务】" in prompt and "只写" in prompt
-            which = state["draft"]
-            state["draft"] += 1
-            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
         if "【待审正文】" in prompt:
             state["review"] += 1
             if state["review"] == 1:                        # 初审：1 条 blocking（rewrite 类）
@@ -333,6 +329,13 @@ async def test_blocking_beat_rewrite_then_deaify(tmp_path):
                          "issue": "节奏拖沓", "suggestion": "加快"}
                 return json.dumps({"pass": False, "issues": [issue]}, ensure_ascii=False), U(3, 4)
             return REVIEW_PASS, U(3, 4)                     # 复审通过
+        if body.get("stream"):
+            if "【要改的这一拍】" in prompt:               # 按拍重写（logic 问题定位到第 1 拍）
+                return {"chunks": [beat1_new], "usage": U(5, 10)}
+            assert "【任务】" in prompt and "只写" in prompt
+            which = state["draft"]
+            state["draft"] += 1
+            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
         if "【被点名的片段】" in prompt:                     # deaify 定点：12 条全落地
             state["edits"] += 1
             edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
@@ -372,8 +375,8 @@ async def test_blocking_beat_rewrite_then_deaify(tmp_path):
     assert kinds == ["chapter_start", "chapter_done", "chapter_revised"]
     phases = [e["payload"]["phase"] for e in evs if e["kind"] == "draft_progress"]
     assert "revising" in phases and "deaify" in phases
-    # 调用结构：草稿 stream×2 + 按拍重写 stream×1 + 定点去味零 stream 兜底
-    assert sum(1 for b in calls if b.get("stream")) == 3
+    # 调用结构：草稿 stream×2 + 按拍重写 stream×1 + 初审/复审流式×2 + 定点去味零 stream 兜底
+    assert sum(1 for b in calls if b.get("stream")) == 5
     assert sum(1 for b in calls
                if not b.get("stream") and "【被点名的片段】" in b["messages"][-1]["content"]) \
         == state["edits"] >= 1
@@ -416,15 +419,15 @@ async def test_resume_after_failure(tmp_path):
 
     def failing_router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
+        if "【待审正文】" in prompt:
+            return REVIEW_PASS, U(3, 4)
+        if body.get("stream") and "【任务】" in prompt:
             state["stream"] += 1
             if state["stream"] == 3:                       # 第 2 章第 1 拍
                 return httpx.ConnectError("boom")
             return {"chunks": draft_chunks(f"断{state['stream']}号"), "usage": U(5, 10)}
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
-        if "【待审正文】" in prompt:
-            return REVIEW_PASS, U(3, 4)
         if "你是 AI 腔侦察员" in prompt:                      # task.draft_flavor_scan（P47-2 前置味检）
             return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:                      # task.memory_extract（P4 挂点）
@@ -459,7 +462,7 @@ async def test_resume_after_failure(tmp_path):
     assert "第3章：无细纲，跳过" in result2.text and "跳过 1 章" in result2.text
     # 只补第 2 章的调用：select 1 + stream 2 + review 1 + 味检 1 + 记忆提取 1 = 6，全部锚定第 2 章细纲
     assert len(calls2) == 6
-    assert sum(1 for b in calls2 if b.get("stream")) == 2
+    assert sum(1 for b in calls2 if b.get("stream")) == 3
     prompts2 = [b["messages"][-1]["content"] for b in calls2]
     assert all("第1章第1拍" not in p and "题一" not in p for p in prompts2)
     assert any("第2章第1拍" in p for p in prompts2)

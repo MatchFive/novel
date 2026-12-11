@@ -28,11 +28,12 @@ class TestWritingProviderTasks:
             "task.draft_continue", "task.draft_revise", "task.draft_rewrite_beat",
             "task.draft_deaify", "task.draft_deaify_edits", "task.check_fix_chapter",
             "task.chapter_beats",  # P57 增补：拆细纲与正文同模型（用户拍板）
-            "task.auto_character_create", "task.auto_character_cast"})  # P57 增补：M4 pro 三连败实锤
+            "task.auto_character_create", "task.auto_character_cast",  # P57 增补：M4 pro 三连败实锤
+            "task.draft_review"})  # P58：MiniMax-M3 非流式审核 19k 字提示词 600s 超时实锤，随正文走 writing_provider
 
     def test_review_and_scan_not_in_set(self):
         from harness.writing.pure import WRITING_PROVIDER_TASKS
-        assert "task.draft_review" not in WRITING_PROVIDER_TASKS
+        assert "task.draft_review" in WRITING_PROVIDER_TASKS
         assert "task.draft_flavor_scan" not in WRITING_PROVIDER_TASKS
         assert "task.task_intake" not in WRITING_PROVIDER_TASKS
 
@@ -56,12 +57,12 @@ class TestResolveTaskModel:
         assert resolve_task_model(settings, facade, "task.draft_deaify", "standard") \
             == "deepseek-flash"
 
-    def test_review_task_stays_on_facade(self):
+    def test_review_task_follows_writing_provider(self):
         from harness.writing.pure import resolve_task_model
         settings = _settings("deepseek")
         facade = settings.providers["minimax"]
         assert resolve_task_model(settings, facade, "task.draft_review", "standard") \
-            == "MiniMax-M3"
+            == "deepseek-flash"
         assert resolve_task_model(settings, facade, "task.auto_editor_review", "pro") \
             == "MiniMax-M3-pro"
 

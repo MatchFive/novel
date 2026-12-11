@@ -313,6 +313,32 @@ async def test_with_shrink_invalid_then_note_then_none():
     assert calls == ["", "NOTE"]  # 首轮 ""、二轮附收缩 note，恰好两轮
 
 
+async def test_stream_structured_bad_json_retries_with_doubled_tokens(make_stream_llm):
+    from harness.tools.base import stream_structured
+    llm, calls = make_stream_llm([
+        {"chunks": ["这不是 JSON"], "finish": "stop", "usage": _usage(10, 20)},
+        {"chunks": ['{"pass": true, "issues": []}'], "finish": "stop", "usage": _usage(10, 30)},
+    ])
+    value, usage, reason = await stream_structured(
+        llm, model="m", temperature=0.2, max_tokens=8192, prompt="p", extract=extract_json)
+    assert value == {"pass": True, "issues": []}
+    assert reason == ""
+    assert usage == CompletionUsage(prompt_tokens=20, completion_tokens=50)
+    assert len(calls) == 2 and calls[0]["stream"] is True
+    assert calls[1]["max_tokens"] == min(CAP_MAX_TOKENS, 8192 * 2)
+
+
+async def test_stream_structured_success_single_call(make_stream_llm):
+    from harness.tools.base import stream_structured
+    llm, calls = make_stream_llm([
+        {"chunks": ['```json\n{"pass": false, "issues": []}\n```'], "finish": "stop", "usage": _usage()},
+    ])
+    value, usage_out, reason = await stream_structured(
+        llm, model="m", temperature=0.2, max_tokens=16384, prompt="p", extract=extract_json)
+    assert value == {"pass": False, "issues": []} and reason == ""
+    assert usage_out is not None and len(calls) == 1
+
+
 def test_registry_reexports_base_names():
     assert registry_complete_structured is complete_structured
     from harness.tools.registry import EmitFn as reg_emit

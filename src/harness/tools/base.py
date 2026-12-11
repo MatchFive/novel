@@ -240,3 +240,28 @@ async def stream_collected(llm: OpenAICompatClient, *, model: str, temperature: 
             on_text(text)  # 收尾补一帧：短稿/截断稿也要上屏
         return text, usage, ""
     raise AssertionError("unreachable")  # 两轮循环必返回，防误改流程后静默坠落
+
+
+async def stream_structured(llm: OpenAICompatClient, *, model: str, temperature: float,
+                            max_tokens: int, prompt: str,
+                            extract: Callable[[str], object | None],
+                            ) -> tuple[object | None, CompletionUsage | None, str]:
+    """流式版 complete_structured（P58）：长提示词审核（如 19k 字的 task.draft_review）
+    走 SSE 流式聚合，规避思考型模型非流式 600s 超时；bad_json 按 ×2 封顶重试一次，
+    空响应/截断的扩额与跨尝试 usage 记账由 stream_collected 承担。
+    """
+    text, usage, reason = await stream_collected(
+        llm, model=model, temperature=temperature, max_tokens=max_tokens, system="", prompt=prompt)
+    if reason:
+        return None, usage, reason
+    value = extract(text)
+    if value is not None:
+        return value, usage, ""
+    text, usage2, reason = await stream_collected(
+        llm, model=model, temperature=temperature,
+        max_tokens=_escalate(max_tokens, kind="starved"), system="", prompt=prompt)
+    usage = usage_add(usage, usage2)
+    if reason:
+        return None, usage, reason
+    value = extract(text)
+    return (value, usage, "") if value is not None else (None, usage, "bad_json")
