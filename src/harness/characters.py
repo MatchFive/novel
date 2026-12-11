@@ -42,6 +42,7 @@ __all__ = [
     "BEAT_SHARE_THRESHOLD",
     "COLLECTIVE_NAMES",
     "MAX_PROTAGONISTS",
+    "MIN_CANDIDATE_BEATS",
     "PROFILE_KEYS",
     "ROLE_GUIDES",
     "CastAnalysis",
@@ -67,6 +68,11 @@ log = logging.getLogger("characters")
 # 具名个体 share 低于此值即龙套（spec §4.6.1）。
 BEAT_SHARE_THRESHOLD: float = 0.03
 
+# P60-M1：候选还须至少出现 2 个 unit——部分拆章（如只拆 5 章 10 拍）时，1 拍占比 10%
+# 会把「断粮户村民」这类单场龙套误抬成无卡主要角色并硬拦 write_plot；全量 ≥67 拍时
+# 3% 本就意味着 ≥2 拍，故该下限只收紧小批量拆章，不改变整书口径。
+MIN_CANDIDATE_BEATS: int = 2
+
 # 默认集合名词表（spec §4.6.1）：显式名单，不用正则。
 COLLECTIVE_NAMES: frozenset[str] = frozenset({
     "众新弟子",
@@ -74,6 +80,15 @@ COLLECTIVE_NAMES: frozenset[str] = frozenset({
     "各峰执事",
     "到顶少年数人",
     "杂役同门数人",
+    # P60-M1：西幻/架空/历史通用群体与未具名龙套（模型常把整群写成一个「角色名」）
+    "断粮户村民", "巡检随从", "众村民", "围观村民", "围观群众", "围观百姓",
+    "村民", "村民数人", "百姓", "灾民", "乱民", "饥民", "流民",
+    "随从", "随从数人", "护卫", "侍卫", "亲兵", "家丁", "护院", "仆从", "仆役",
+    "衙役", "官兵", "士卒", "士兵", "巡逻兵", "差役", "捕快",
+    "伙计", "店小二", "商贩", "小贩", "车夫", "船夫", "脚夫", "工匠",
+    "山贼", "马贼", "盗匪", "劫匪", "叛军", "溃兵",
+    "弟子", "众弟子", "执事", "长老", "管事", "掌柜", "郎中", "大夫",
+    "路人", "看客", "众人", "数人", "若干人",
 })
 
 
@@ -237,7 +252,7 @@ def collect_candidates(store: ProjectStore,
             continue                      # 集合名词整体剔除，连龙套都不算
         if name in pro_names:
             continue                      # 主角已入 protagonists，不占候选/龙套坑
-        (candidates if n / total_beats >= BEAT_SHARE_THRESHOLD
+        (candidates if n >= MIN_CANDIDATE_BEATS and n / total_beats >= BEAT_SHARE_THRESHOLD
          else walk_ons).append(_member(name))
     return CastAnalysis(protagonists=protagonists,
                         candidates=_sort(candidates),

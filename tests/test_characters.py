@@ -182,6 +182,24 @@ def test_parenthesized_unit_note_resolves_to_base_name(tmp_path):
     assert blocked_by_chapter(store, analysis) == {1: ["真无卡者"]}
 
 
+def test_partial_split_single_unit_group_extra_not_major(tmp_path):
+    """P60-M1：部分拆章（5 章 10 拍）里只出现 1 拍的群体龙套不得因 10% 占比被抬成候选。"""
+    store = _store(tmp_path)
+    store.upsert_character({"name": "陆行舟", "role_type": "protagonist"})
+    store.upsert_character({"name": "瑟琳·暮歌", "role_type": "protagonist"})
+    for seq in range(1, 6):
+        chars = ["陆行舟", "瑟琳·暮歌"]
+        if seq == 3:
+            chars.append("断粮户村民")
+        if seq == 4:
+            chars.append("巡检随从")
+        _chapter(store, seq, [_unit(2 * seq - 1, chars), _unit(2 * seq, ["陆行舟"])])
+    analysis = collect_candidates(store)
+    assert "断粮户村民" not in {m.name for m in analysis.candidates}
+    assert "巡检随从" not in {m.name for m in analysis.candidates}
+    assert blocked_by_chapter(store, analysis) == {}
+
+
 def test_empty_project(tmp_path):
     store = _store(tmp_path)
     analysis = collect_candidates(store)
