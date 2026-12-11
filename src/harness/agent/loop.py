@@ -116,6 +116,13 @@ def _worst_outcome(old: str | None, new: str) -> str:
 # 签名兜底表：registry handler 多为闭包无 docstring；白名单内工具一律给一行签名
 # （参数形态以 Task 10/11 工具实现为准）。
 _FALLBACK_SIG = {
+    "get_project_state": "get_project_state(args: {}) -> 项目状态：卷/情节树 + 章节树 + 角色名 + 设定标题",
+    "list_characters": "list_characters(args: {}) -> 角色名册（名字/定位/别名）",
+    "get_character": "get_character(args: {name}) -> 按角色名读单张角色卡全文",
+    "list_world": "list_world(args: {}) -> 世界观条目清单（标题/分类）",
+    "get_world": "get_world(args: {title}) -> 按标题读单条世界观正文（精确命中优先，否则包含匹配）",
+    "search_chapters": "search_chapters(args: {query, top_k?}) -> 全文检索章正文，返回「第N章《title》：「逐字引文」」",
+    "resequence_chapters": "resequence_chapters(args: {}) -> 按卷序→情节序重排全书章节 seq 1..N（零 LLM）",
     "plan_arcs": "plan_arcs(args: {instruction}) -> 规划全书卷骨架并写盘（只产卷骨架，不产情节）",
     "master_plan": "master_plan(args: {vol?, instruction?}) -> 逐卷情节规划并写盘"
                    "（master_plan 段二，并发生成；先 plan_arcs 产卷骨架）",
@@ -141,9 +148,11 @@ _FALLBACK_SIG = {
                     "抽样正文，检查效果与目标达成（目标/限制/人物/结构），逐条判定验收清单；"
                     "问题落 issues 台账并可逐章打回重写；传 editor_mode=\"on\" 用责编签约视角"
                     "（黄金三章/追读）验收",
-    "draft_character": "draft_character(args: {name, role_type, requirement?}) -> 起草一张角色卡"
-                       "（内置人确认门：批准才落卡写盘；取消 = 草稿附观测不落卡）",
-    "update_character": "update_character(args: {name, new_name?, role_type?, aliases?, add_aliases?,"
+    "draft_character": "draft_character(args: {name, role_type: protagonist/major/supporting/daily, requirement?})"
+                       " -> 起草一张角色卡（role_type 只收英文枚举：protagonist=主角 / major=重要配角 /"
+                       " supporting=配角 / daily=日常；内置人确认门：批准才落卡写盘，取消 = 草稿附观测不落卡）",
+    "update_character": "update_character(args: {name, new_name?, role_type?: protagonist/major/supporting/daily,"
+                        " aliases?, add_aliases?,"
                         " remove_aliases?, profile?, set_profile?, arc?, delete?}) -> 修角色卡"
                         "（profile 只补空缺、set_profile 按字段覆盖；delete=true 删卡；改名/升降主角"
                         "自动维护主角名单并重提记忆）",
@@ -428,8 +437,18 @@ class AgentLoop:
         names = (set(self.registry.names) | _FLOW_ACTIONS) & set(allowed)
         lines = []
         for name in sorted(names):
+            # 每行必须以工具名开头：有 docstring 但首行不是签名（如只读工具）时补名，
+            # 否则模型看不到真名只能按类比臆造（P59：get_world 被臆造为 get_world_entry）。
             doc = self.registry.doc_of(name)
-            lines.append(f"- {doc or _FALLBACK_SIG.get(name, f'{name}(args: dict)')}")
+            fallback = _FALLBACK_SIG.get(name)
+            if doc.startswith(f"{name}("):
+                lines.append(f"- {doc}")
+            elif fallback:
+                lines.append(f"- {fallback}")
+            elif doc:
+                lines.append(f"- {name}() -> {doc}")
+            else:
+                lines.append(f"- {name}(args: dict)")
         return lines or ["- （无可用工具）"]
 
     @staticmethod

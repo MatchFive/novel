@@ -625,6 +625,55 @@ def test_truncated_observation_is_transient_no_circuit_breaker(store):
     assert all(t.startswith("FAILED-TRANSIENT:") and "truncated" in t for t in obs)
 
 
+# ------------------------------------------------------------------ 全部工具签名可见性（P59）
+
+
+def test_all_tool_signatures_start_with_tool_name(store):
+    """渲染进【可用工具】的每一行都必须以工具名开头（P59，-5 空转暂停事故）。
+
+    只读工具此前只渲染 docstring 首行（如「按标题取条目：…」），模型看不到 `get_world`
+    这个名字，只能按 `get_character` 类比臆造出白名单外的 `get_world_entry`，连吃拒绝。
+    """
+    from harness.run.whitelist import TOOLS_ALL
+    from harness.tools.chapters import register_chapter_tools
+    from harness.tools.characters import register_character_tools
+    from harness.tools.check import register_check_tools
+    from harness.tools.memory import register_memory_tools
+    from harness.tools.plots import register_plot_tools
+    from harness.tools.web import register_web_tools
+    from harness.tools.writing import register_writing_tools
+
+    loop, _llm, _events, _state = make_loop(store, [])
+    register_web_tools(loop.registry, store=store, llm=loop.llm, prompts=loop.prompts,
+                       settings=loop.settings)
+    register_plot_tools(loop.registry, store=store, llm=loop.llm, prompts=loop.prompts,
+                        settings=loop.settings)
+    register_chapter_tools(loop.registry, store=store, llm=loop.llm, prompts=loop.prompts,
+                           settings=loop.settings)
+    register_writing_tools(loop.registry, store=store, llm=loop.llm, prompts=loop.prompts,
+                           settings=loop.settings, ui=loop.ui)
+    register_character_tools(loop.registry, store=store, llm=loop.llm, prompts=loop.prompts,
+                             settings=loop.settings, ui=loop.ui)
+    register_check_tools(loop.registry, store=store, llm=loop.llm, prompts=loop.prompts,
+                         settings=loop.settings)
+    register_memory_tools(loop.registry, store=store, llm=loop.llm, prompts=loop.prompts,
+                          settings=loop.settings)
+    lines = loop._tool_signatures(TOOLS_ALL)
+    by_name = {line.split("(", 1)[0].removeprefix("- "): line for line in lines}
+    for name in sorted(TOOLS_ALL):
+        assert name in by_name, f"签名行未以工具名开头: {name} -> {lines}"
+
+
+def test_world_and_role_type_signatures_expose_enums(store):
+    from harness.agent.loop import _FALLBACK_SIG
+
+    assert "get_world(args: {title})" in _FALLBACK_SIG["get_world"]
+    assert "get_character(args: {name})" in _FALLBACK_SIG["get_character"]
+    assert "search_chapters(args: {query, top_k?})" in _FALLBACK_SIG["search_chapters"]
+    assert "protagonist/major/supporting/daily" in _FALLBACK_SIG["draft_character"]
+    assert "protagonist/major/supporting/daily" in _FALLBACK_SIG["update_character"]
+
+
 # ------------------------------------------------------------------ 验收工具的 agent 可见契约
 
 def test_acceptance_tool_signatures_carry_usage_contract(store):

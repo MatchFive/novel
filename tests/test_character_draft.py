@@ -177,7 +177,8 @@ def test_tool_registered_and_whitelisted(tmp_path):
 
     # 兜底签名（agent loop【可用工具】渲染用）
     from harness.agent.loop import _FALLBACK_SIG
-    assert "draft_character(args: {name, role_type, requirement?})" in _FALLBACK_SIG["draft_character"]
+    assert "draft_character(args: {name, role_type:" in _FALLBACK_SIG["draft_character"]
+    assert "protagonist/major/supporting/daily" in _FALLBACK_SIG["draft_character"]
     assert "落卡" in _FALLBACK_SIG["draft_character"]
 
 
