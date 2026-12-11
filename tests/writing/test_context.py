@@ -99,6 +99,25 @@ def test_beats_text_future_guard_fullwidth_separator():
     assert context.beats_text(CHAPTER_META, [], target_beat="") == ""
 
 
+def test_beats_text_renders_continuity_facts(store):
+    meta = {**CHAPTER_META, "continuity_facts": [
+        "玛莎的擀面杖是三尺黑木棍", "粮仓存粮三千二百石", "玛莎的擀面杖是三尺黑木棍", "  "]}
+    out = context.beats_text(meta, BEATS)
+    assert "连续性锚点（硬状态，前后不得矛盾）：" in out
+    assert "玛莎的擀面杖是三尺黑木棍；粮仓存粮三千二百石" in out
+    # 无锚点 / 空列表 → 不渲染该行
+    assert "连续性锚点" not in context.beats_text(CHAPTER_META, BEATS)
+    # 经 materials["outline"] 流进审核/修正/单拍重写变量
+    ctx = context.build_draft_context(store, ChapterDoc(
+        seq=3, meta={**CHAPTER_META, "continuity_facts": ["粮仓存粮三千二百石"]}, body=""),
+        _plot(), BEATS, "", {}, "")
+    assert "粮仓存粮三千二百石" in ctx.materials["outline"]
+    for vars_ in (context.build_review_vars(ctx.materials, 3, "正文"),
+                  context.build_revise_vars(ctx.materials, [], [], "正文"),
+                  context.build_rewrite_beat_vars(ctx.materials, "拍", "上", "下", [])):
+        assert "粮仓存粮三千二百石" in vars_["outline"]
+
+
 # ================================================================ world_entries_block
 
 def test_world_entries_block_title_match(store):

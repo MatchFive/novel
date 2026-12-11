@@ -22,6 +22,7 @@ from harness.planning.pure import (
     DEFAULT_TOTAL_CHAPTERS,
     UNIT_WORDS,
     character_digest,
+    clean_continuity_facts,
     content_repeat,
     min_units,
     scale_block,
@@ -488,7 +489,9 @@ def selfcheck_vars(*, plot: dict, chapters: list[ChapterDoc]) -> dict:
             f"｜覆盖：{a['covers'] or ch.meta.get('objective') or ''}"
             f"｜跨度：{a['time_span'] or '（未标）'}"
             f"｜起：{a['start_at'] or '（未标）'}｜止：{a['end_at'] or '（未标）'}"
-            f"｜节拍 {len(beats)} 个：\n{body}")
+            + (f"｜硬状态：{'；'.join(clean_continuity_facts(ch.meta.get('continuity_facts')))}"
+               if clean_continuity_facts(ch.meta.get('continuity_facts')) else "")
+            + f"｜节拍 {len(beats)} 个：\n{body}")
     return {
         "plot_title": str(plot.get("title") or ""),
         "chapters": "\n".join(lines),

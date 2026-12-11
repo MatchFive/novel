@@ -28,7 +28,7 @@ from harness.memory.inject import (
     world_state_block,
 )
 from harness.planning.context import _story_settings
-from harness.planning.pure import story_block
+from harness.planning.pure import clean_continuity_facts, story_block
 from harness.prompts.loader import PromptLoader
 from harness.skills import load_skill_by_dir, route_skill_injection
 from harness.store.frontmatter import FileFormatError, split_file
@@ -307,6 +307,9 @@ def beats_text(meta: dict, beats: list, target_beat: str = "", scene_note: str =
     parts.append("情节（按顺序扩写）：")
     parts.extend(f"{i + 1}. {b.get('pov', '')}｜{b.get('location', '')}｜{b.get('event', '')}"
                  for i, b in enumerate(beats))
+    facts = clean_continuity_facts(meta.get("continuity_facts"))
+    if facts:
+        parts.append("连续性锚点（硬状态，前后不得矛盾）：" + "；".join(facts))
     if meta.get("dialogue_hooks"):
         parts.append("对话要点：" + "；".join(str(x) for x in as_list(meta["dialogue_hooks"])))
     if meta.get("humor_points"):

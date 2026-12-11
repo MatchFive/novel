@@ -441,6 +441,36 @@ async def test_selfcheck_still_repeat_noted_not_blocking(store, make_llm):
     assert "拆章完成" in result.text                 # 只提示不阻断
 
 
+async def test_continuity_facts_persisted_and_selfcheck_fixable(store, make_llm):
+    """chapter_beats 产出的 continuity_facts 清洗后落盘；selfcheck 可见并可整体修正。"""
+    def beats_fn(prompt):
+        m = re.search(r"【本章】第(\d+)章", prompt)
+        ch_no = int(m.group(1))
+        text, usage = beats_payload(5, ch_no)
+        data = json.loads(text)
+        data["continuity_facts"] = ["擀面杖三尺黑木棍", f"第{ch_no}章粮三千二百石", "  "]
+        return json.dumps(data, ensure_ascii=False), usage
+
+    seen_selfcheck = {}
+
+    def selfcheck_fn(prompt):
+        seen_selfcheck["prompt"] = prompt
+        return json.dumps({
+            "ok": False, "issues": [], "fixes": [
+                {"seq": 1, "continuity_facts": ["擀面杖三尺黑木棍", "粮三千一百石"]},
+            ]}, ensure_ascii=False), U(10, 20)
+
+    llm, _ = make_llm(make_router(lambda p: units_payload(UNITS_4W),
+                                  lambda p: headers_payload([(1, "题1", "目标1"),
+                                                             (2, "题2", "目标2")]),
+                                  beats_fn=beats_fn, selfcheck_fn=selfcheck_fn))
+    await run_tool(store, llm, Collector(), {"plot_id": "1-2", "target_words": 3000})
+    ch1, ch2 = store.list_chapters()
+    assert ch1.meta["continuity_facts"] == ["擀面杖三尺黑木棍", "粮三千一百石"]
+    assert ch2.meta["continuity_facts"] == ["擀面杖三尺黑木棍", "第2章粮三千二百石"]
+    assert "擀面杖三尺黑木棍" in seen_selfcheck["prompt"]
+
+
 async def test_units_total_failure_observation_no_chapters(store, make_llm):
     """units 收缩两轮全坏 → 失败观测（bad_json），零章落盘，不 raise。"""
     llm, calls = make_llm(make_router(lambda p: ("不是 JSON", U(1, 2)),

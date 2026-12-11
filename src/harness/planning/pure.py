@@ -166,6 +166,22 @@ def clean_beats(raw: object) -> list[dict]:
     return beats
 
 
+def clean_continuity_facts(raw: object, *, limit: int = 10, item_max: int = 120) -> list[str]:
+    """本章硬状态锚点（道具/数字/称谓/武器/时间刻度）：去空去重保序，上限 10 条×120 字。
+
+    无锚点返回 ``[]``；兼容模型误给单字符串。供拆章落盘与 beats_text 渲染共用。
+    """
+    items = [raw] if isinstance(raw, str) else (raw if isinstance(raw, list) else [])
+    out: list[str] = []
+    for item in items:
+        text = str(item or "").strip()[:item_max]
+        if text and text not in out:
+            out.append(text)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def backfill_beat_words(beats: list[dict], target: int) -> list[dict]:
     """缺 ``expected_words`` 的拍按**剩余额度**补齐（P44）：``(target − Σ已知) / 缺预估拍数``。
 

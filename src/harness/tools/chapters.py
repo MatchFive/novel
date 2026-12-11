@@ -49,6 +49,7 @@ from harness.planning.pure import (
     beats_thin_note,
     budget_line,
     clean_beats,
+    clean_continuity_facts,
     clean_units,
     content_repeat,
     derive_objective,
@@ -312,6 +313,11 @@ async def _expand_beats(store: ProjectStore, llm: OpenAICompatClient, provider,
         # 终审 F7：min_keep 提到 ≥ len(carry)——固定头拍绝不再下移（只移本章新拍）。
         kept, moved = split_overflow(combined, target_words, max(need, len(carry)))
         doc.meta["beats"] = kept
+        facts = clean_continuity_facts((data or {}).get("continuity_facts"))
+        if facts:
+            doc.meta["continuity_facts"] = facts
+        else:
+            doc.meta.pop("continuity_facts", None)
         total = _sum(kept)
         note = f"第{doc.seq}章 {len(kept)} 拍 / 预估 {total} 字（预算线 {line}）"
         if total > line:
@@ -373,6 +379,10 @@ def _apply_fixes(docs: list[ChapterDoc], fixes: object) -> tuple[int, int]:
             val = str(fix.get(key) or "").strip()
             if val:
                 meta[key] = val
+        if "continuity_facts" in fix:
+            facts = clean_continuity_facts(fix.get("continuity_facts"))
+            if facts:
+                meta["continuity_facts"] = facts
         beats_fix = fix.get("beats")
         cur = meta.get("beats")
         if (isinstance(beats_fix, list) and isinstance(cur, list) and cur
