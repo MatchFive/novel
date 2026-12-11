@@ -457,23 +457,36 @@ async def revise_until_converged(*, store: ProjectStore, llm: OpenAICompatClient
     cur_body, cur_spans, cur_blocking = body, spans, list(blocking)
     revise_count = 0
     for round_no in range(MAX_REVISE):
+        pre_body, pre_spans, pre_blocking = cur_body, cur_spans, cur_blocking
         try:
             new_body, new_spans = await _revise_round(
                 provider=provider, llm=llm, prompts=prompts, emit=emit, doc=doc,
-                materials=materials, body=cur_body, spans=cur_spans,
-                blocking=cur_blocking, target_words=target_words, meter=meter)
+                materials=materials, body=pre_body, spans=pre_spans,
+                blocking=pre_blocking, target_words=target_words, meter=meter)
+        except Exception as exc:  # noqa: BLE001 - 每轮保最佳稿不拖垮调用方
+            log.warning("修正第 %d 轮改写失败（%s: %s），保留当前最佳稿",
+                        round_no + 1, type(exc).__name__, exc)
+            break
+        changed = new_body != pre_body
+        if changed:
+            # P60：改写成功先收下，复审失败不得把已改好的拍整体回滚成原稿（-5 第1/3章事故）。
+            best_body, best_spans = new_body, new_spans
+            cur_body, cur_spans = new_body, new_spans
+            revise_count += 1
+        try:
             new_body, new_spans, re_issues = await _recheck(
                 provider=provider, llm=llm, prompts=prompts, doc=doc,
-                materials=materials, text=new_body, spans=new_spans,
+                materials=materials, text=cur_body, spans=cur_spans,
                 target_words=target_words, meter=meter)
-        except Exception:  # noqa: BLE001 - seed :1480-1536 每轮保最佳稿不拖垮调用方
-            log.warning("修正第 %d 轮 LLM 调用失败，保留当前最佳稿", round_no + 1)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("修正第 %d 轮复审失败（%s: %s），保留本轮改写稿，遗留意见待复核",
+                        round_no + 1, type(exc).__name__, exc)
             break
+        if not changed:
+            revise_count += 1
         re_blocking = [i for i in re_issues
                        if i.get("type") not in REPORT_ONLY_TYPES]
         cnt = len(re_blocking)
-        revise_count += 1
-        changed = new_body != cur_body
         # P41：length_over（超硬顶）压缩途中计数不降是正常的（一条压一条）——只要正文
         # **严格变短**就收下继续压（12000→6000→4800），否则收敛守卫第一轮就停在半路，
         # 永远到不了硬顶以内。其余类型维持「计数未严格减少即停」原语义。
@@ -486,6 +499,8 @@ async def revise_until_converged(*, store: ProjectStore, llm: OpenAICompatClient
             best_count = cnt
             cur_body, cur_spans, cur_blocking = new_body, new_spans, re_blocking
         else:
+            best_body, best_spans = pre_body, pre_spans
+            cur_body, cur_spans, cur_blocking = pre_body, pre_spans, pre_blocking
             log.info("修正第 %d 轮问题数未严格减少（%d → %d），停止",
                      round_no + 1, best_count, cnt)
             break

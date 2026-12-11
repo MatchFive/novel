@@ -182,6 +182,43 @@ async def test_beat_rewrite_splices_and_keeps_spans(store, make_llm):
     assert new_spans[-1][1] == len(new_body)       # spans 仍覆盖全文
 
 
+async def test_recheck_failure_keeps_successful_beat_rewrite(store, make_llm, caplog):
+    """P60：按拍改写成功但复审（_recheck）超时 → 保留已改好的正文，不得整体回滚成原稿。
+
+    -5 第1/3章实跑事故：revise_count=0、正文原样落盘，审核抓出的 7 条问题原封不动。
+    """
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if "【待审正文】" in prompt:
+            return httpx.ReadTimeout("recheck timed out")
+        if body.get("stream"):
+            return {"chunks": [B1_NEW]}
+        raise AssertionError(f"路由不到：{prompt[:60]}…")
+
+    llm, _calls = make_llm(router)
+    with caplog.at_level("WARNING", logger="writing.revise"):
+        new_body, new_spans, count, re_blocking, _ = await run_revise(
+            store, llm, blocking=[rw_issue("甲沿着山道")])
+    assert new_body == B1_NEW + B2
+    assert new_spans[1][0] == len(B1_NEW)
+    assert count == 1
+    assert len(re_blocking) == 1                       # 复审未完成：如实保留未核实意见
+    assert "api:timeout" in caplog.text
+
+
+async def test_revise_round_failure_logs_exception_detail(store, make_llm, caplog):
+    """P60：改写阶段本身失败也要记异常类型与原因，不能只写一句「调用失败」黑盒。"""
+    def router(body):
+        return httpx.ConnectError("boom-detail")
+
+    llm, _calls = make_llm(router)
+    with caplog.at_level("WARNING", logger="writing.revise"):
+        new_body, _spans, count, _rb, _ri = await run_revise(
+            store, llm, blocking=[rw_issue("甲沿着山道")])
+    assert new_body == BODY and count == 0
+    assert "_RoundFailed" in caplog.text and "api:api" in caplog.text
+
+
 async def test_beat_rewrite_too_short_keeps_original(store, make_llm):
     """<50% 守卫：改写稿过短视为截断残稿，保留原拍；复审同数 → 收敛守卫停。"""
     def router(body):
