@@ -41,3 +41,13 @@ def test_template_file_is_lf_only():
            .joinpath("task.auto_character_create.md"))
     data = ref.read_bytes()
     assert b"\r\n" not in data
+
+
+def test_template_forbids_cloned_sitcom_tics_and_aphorisms():
+    """P61-T3：角色卡不再给「哼跑调/重复尾字/赖账」式正例供全卡克隆，示范台词禁格言金句。"""
+    text = PromptLoader().get("task.auto_character_create")
+    assert "走、走、走" not in text
+    assert "这盘不算" not in text
+    assert "哼两句戏文" not in text
+    assert "示范台词" not in text
+    assert "情景剧口癖" in text
