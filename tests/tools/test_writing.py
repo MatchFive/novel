@@ -1529,6 +1529,7 @@ def _p45_router(state, *, first_beat_chars, rewrite_outputs):
                     raise out
                 return {"chunks": [out], "usage": U(5, 10)}
             assert "【任务】" in prompt and "只写" in prompt
+            state.setdefault("draft_prompts", []).append(prompt)
             state["draft"] += 1
             n = first_beat_chars if state["draft"] == 1 else 1400
             return {"chunks": draft_chunks(n), "usage": U(5, 10)}
@@ -1630,6 +1631,8 @@ async def test_overlong_beat_rewritten_and_shortest_kept(store, make_llm):
     assert "rewrite" in phases
     assert state["rewrite"] == 1
     assert "预算约 1500 字" in state["rewrite_prompts"][0]
+    assert "本拍目标约 1500 字" in state["draft_prompts"][0]
+    assert "1050~1950 字" in state["draft_prompts"][0]
 
 
 async def test_overlong_beat_rewrite_longer_discarded(store, make_llm):

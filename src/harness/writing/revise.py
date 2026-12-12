@@ -64,6 +64,7 @@ from harness.writing.pure import (
     WRITING_ROUTING,
     apply_replace_issues,
     beat_index_at,
+    beat_over_line,
     ends_sentence,
     is_keep_whole,
     locate_for_target,
@@ -255,8 +256,9 @@ async def rewrite_overlong_beat(*, provider, llm, prompts, emit, doc, materials,
     """
     issue = {"type": "length",
              "issue": (f"本拍超长：预算约 {budget} 字，实际 {len(beat_text)} 字"
-                       "——必须收紧到预算附近"),
+                       f"——必须收紧到 {budget}~{beat_over_line(budget)} 字之间，不要低于下限"),
              "suggestion": ("删冗余描写与重复信息，保留动作/对白/关键信息；"
+                            "开头与结尾的转场、因果衔接句必须保留，不得砍断上下文；"
                             "只写本拍，不得越界写别拍内容。")}
     try:
         return await _rewrite_beat(

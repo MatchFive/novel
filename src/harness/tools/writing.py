@@ -509,14 +509,14 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
 
     ctx = None
     for i, beat in enumerate(beats, 1):
+        budget = budgets[i - 1] if i - 1 < len(budgets) else target
         ctx = _inject_backrefs(build_draft_context(
             store, doc, plot, beats, prev_tail, selected,
             target_beat=_beat_label(beat, i),
             recent_draft=text[-TAIL_BEAT:],
             mem=mem, index=index, bundle=chapter_bundle, web_facts=web_facts,
-            intent_block=intent_block))
+            intent_block=intent_block, beat_budget=budget))
         progress["beat"] = i
-        budget = budgets[i - 1] if i - 1 < len(budgets) else target
         beat_text, use, reason = await stream_collected(
             llm, model=model, temperature=temp, max_tokens=mt,
             system=ctx.system, prompt=ctx.user,

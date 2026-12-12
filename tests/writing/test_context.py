@@ -217,7 +217,10 @@ def test_build_draft_context_core_blocks(store):
                                      prev_tail="上一章的最后一段文字",
                                      selected=_selected(),
                                      target_beat="长老出题刁难",
+                                     beat_budget=800,
                                      recent_draft="已经写出的正文尾部" * 50)
+    assert "本拍目标约 800 字" in dc.user
+    assert "560~1040 字" in dc.user
     assert "【当前卷大纲】\n山村少年入宗门" in dc.user
     assert "【本章目标】\n拜入宗门立住脚" in dc.user
     assert "【本章细纲】" in dc.user and "⚠️ 本次只写第 2 拍" in dc.user

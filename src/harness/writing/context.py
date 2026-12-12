@@ -443,14 +443,18 @@ def world_entries_block(store: ProjectStore, world_titles: list) -> str:
 
 # ================================================================ task 指令与材料渲染
 
-def _task_instruction(target_beat: str) -> str:
-    """【任务】块文案（seed build_draft_prompt 278-287 的形状；字数口径裁剪）。
+def _task_instruction(target_beat: str, beat_budget: int = 0) -> str:
+    """【任务】块文案（seed build_draft_prompt 278-287 的形状 + P60-T6 拍级字数区间）。
 
-    偏离 seed:seed 的「本章目标约 N 字 / 本拍约 N 字」来自 gen_config 的 target_words，
-    该参数不在 Task 5 签名里（P3-lite 由 beat_word_budgets 在调用侧给 max_tokens），故只留
-    「写完即停 / 不要写后续节拍」的硬约束。
+    P60-T6：初稿此前不带本拍字数预算，模型自由发挥到 2000~4000 字，再被超长压缩
+    猛砍回预算，转场与铺垫被削断；传入 ``beat_budget`` 时在任务行直接给出目标区间。
     """
     if target_beat:
+        if beat_budget > 0:
+            lo, hi = int(beat_budget * 0.7), int(beat_budget * 1.3)
+            return (f"只写「{target_beat}」对应的**这一拍**：本拍目标约 {beat_budget} 字，"
+                    f"控制在 {lo}~{hi} 字之间（不要为凑字数加戏或重复交代）；写完即停——"
+                    "**不要**接着写后续节拍、不要给全章收尾。")
         return (f"只写「{target_beat}」对应的**这一拍**：写完即停——"
                 "**不要**接着写后续节拍、不要给全章收尾。")
     return "把【本章细纲】完整扩写成本章正文，按节拍顺序推进，结尾落在结尾钩子上。"
@@ -575,7 +579,8 @@ def build_draft_context(store: ProjectStore, chapter_doc: ChapterDoc, plot: dict
                         prev_tail: str, selected: dict, target_beat: str = "",
                         recent_draft: str = "", *, mem=None, index=None,
                         bundle=None, web_facts: str = "",
-                        intent_block: str = "", skills_dir=None) -> DraftContext:
+                        intent_block: str = "", beat_budget: int = 0,
+                        skills_dir=None) -> DraftContext:
     """成稿上下文组装：system（base+方法论+story_block）+ user（core+droppable+task）。
 
     - system:`global.base_prompt` + `global.creation_method`（写作类必带，缺模板不炸）+
@@ -698,7 +703,7 @@ def build_draft_context(store: ProjectStore, chapter_doc: ChapterDoc, plot: dict
         arc_outline="", chapter_objective="", pov_character="", remaining_beats="",
         retrieved_entries="", cast_cards="", pov_memories="", knowledge_state="",
         related_events="", open_promises="", rolling_summary="", recent_draft="",
-        target_beat=_task_instruction(target_beat),
+        target_beat=_task_instruction(target_beat, beat_budget=beat_budget),
     )
     task_block = _fmt("【任务】", _clean_placeholders(task_text))
 

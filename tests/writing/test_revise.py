@@ -716,6 +716,8 @@ class TestRewriteOverlongBeat:
         assert out == "收紧后的拍。" * 10
         assert "本拍超长" in captured["prompt"]
         assert "预算约 500 字" in captured["prompt"]
+        assert "500~800 字" in captured["prompt"]
+        assert "转场" in captured["prompt"]
 
     async def test_llm_failure_returns_empty_not_raises(self, store, make_llm):
         def router(body):
