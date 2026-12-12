@@ -128,3 +128,11 @@ def test_p58_anti_repetition_and_meme_prompts(loader):
     rev = loader.get("task.draft_review")
     for kw in ("跨段复读", "解释机件", "工程词泄漏"):
         assert kw in rev, f"draft_review 缺少 {kw}"
+
+
+def test_draft_continue_scene_dialogue_no_forced_simile_quota(loader):
+    """P61：取消「每拍 1~2 处比喻」硬指标（逼出硬凑比喻），补场景化对白与反捧场王纪律。"""
+    text = loader.get("task.draft_continue")
+    assert "每拍 1~2 处" not in text
+    assert "硬凑比喻" in text
+    assert "捧场王" in text
