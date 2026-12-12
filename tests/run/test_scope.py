@@ -196,6 +196,7 @@ def test_parse_chapter_range_dash_ranges():
     assert parse_chapter_range("重写第28-30章") == (28, 30)
     assert parse_chapter_range("重写第28~30章") == (28, 30)
     assert parse_chapter_range("重写第28至30章") == (28, 30)
+    assert parse_chapter_range("重写现有项目情节1-1的第1至第3章，止于第3章") == (1, 3)
     assert parse_chapter_range("重写第28章到第30章") == (28, 30)   # 旧已支持：两个单提及
     assert parse_chapter_range("仅重写第28—30章、第36—40章、第47章及第49—50章，共11章") == (28, 50)
 
