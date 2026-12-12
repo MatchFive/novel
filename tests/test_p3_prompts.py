@@ -111,9 +111,11 @@ def test_draft_continue_p57_human_voice_sections(loader):
     text = loader.get("task.draft_continue")
     assert "【幽默战术" in text
     assert "【用词规范" in text
-    # 用词规范必须点名禁用的文艺缩略名词（旧痕/痕迹/眸光/气息）
+    # 用词规范必须点名禁用的文艺缩略名词（旧痕/痕迹/眸光/气息），且不得给同义词替换表
     for banned in ("旧痕", "痕迹", "眸光", "气息"):
         assert banned in text
+    assert "同义词替换" in text
+    assert "一律换成大白话" not in text
 
 
 def test_p58_anti_repetition_and_meme_prompts(loader):
