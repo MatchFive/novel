@@ -552,8 +552,15 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
                 notes.append(f"第{i}拍 重写{BEAT_REWRITE_MAX}次仍超线"
                              f"（首稿{first_len}字→最短{len(beat_text)}字），按最短稿继续")
         beat_text = _repair_stream_tail(beat_text, f"第{i}拍", notes)   # P47-1
-        start = len(text)
-        text += beat_text
+        if text.strip() and beat_text.strip():
+            # P61-B18：模型偶发不在拍尾/拍首输出换行，直接 += 会把跨场景两拍焊成一行
+            # （实测「这种活我干过。后院，马厩塌了半边顶」）；拍间统一保证空行分隔。
+            left, right = text.rstrip(), beat_text.lstrip()
+            start = len(left) + 2
+            text = left + "\n\n" + right
+        else:
+            start = len(text)
+            text += beat_text
         spans.append([start, len(text)])
     if not text.strip():
         # 一拍都没写出来：整章单发兜底（seed _write_draft 同款退化路径）

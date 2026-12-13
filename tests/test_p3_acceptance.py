@@ -216,7 +216,7 @@ async def test_full_chain_three_chapters(tmp_path):
     for ch in range(3):
         beat1 = "".join(draft_chunks(f"稿{ch * 2 + 1}号"))
         beat2 = "".join(draft_chunks(f"稿{ch * 2 + 2}号"))
-        assert docs_out[ch].body == beat1 + beat2          # 逐拍合成、normalize_edges 无损耗
+        assert docs_out[ch].body == beat1 + "\n\n" + beat2  # 逐拍合成、P61-B18 拍间补空行
         expected_lens.append(count_words(beat1 + beat2))
     for ch, doc in enumerate(docs_out):
         assert doc.meta["status"] == "done"

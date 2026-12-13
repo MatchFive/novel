@@ -124,6 +124,35 @@ def test_alias_counts_as_carded(tmp_path):
     assert blocked_by_chapter(store, analysis) == {}
 
 
+def test_annotated_alias_counts_as_carded(tmp_path):
+    """P61-B17：主角别名带括号注释（如「雷蒙德·霍克（冒用的灰岩男爵身份）」）时，
+    剥掉注释的基名也应算已建卡——原主在沈砚卡上已登记身份，不应再硬拦写正文逼建重复卡。"""
+    store = _store(tmp_path)
+    store.upsert_character({"name": "沈砚", "role_type": "protagonist",
+                            "aliases": ["雷蒙德·霍克（冒用的灰岩男爵身份）"]})
+    store.upsert_character({"name": "瑟琳·银叶", "role_type": "protagonist"})
+    store.upsert_character({"name": "格里姆·铁扣", "role_type": "daily"})
+    units = _units(1, "雷蒙德·霍克", 2) + _units(3, "格里姆·铁扣", 2) + _units(5, "路人", 10)
+    _chapter(store, 1, units)
+    carded = carded_names(store)
+    assert "雷蒙德·霍克" in carded
+    assert blocked_by_chapter(store) == {}
+
+
+def test_collective_retinue_variants_excluded(tmp_path):
+    """P61-B17：「原主随从」「贴身侍从」等带修饰的群体称呼与「随从」同口径剔除，
+    不因小批量拆章（14 units）占比高被误抬成无卡重要配角。"""
+    store = _store(tmp_path)
+    units = _units(1, "原主随从", 6) + _units(7, "贴身侍从", 3) + _units(10, "苏晚", 5)
+    _chapter(store, 1, units)
+    analysis = collect_candidates(store)
+    all_names = {m.name for lst in (analysis.protagonists, analysis.candidates, analysis.walk_ons)
+                 for m in lst}
+    assert "原主随从" not in all_names
+    assert "贴身侍从" not in all_names
+    assert "苏晚" in {m.name for m in analysis.candidates}
+
+
 def test_protagonists_txt(tmp_path):
     store = _store(tmp_path)
     store.upsert_character({"name": "林雪", "role_type": "protagonist"})

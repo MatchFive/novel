@@ -414,6 +414,40 @@ def _vary(prefix: str, n: int = 4) -> str:
     return "".join(f"第{k}句{prefix}" for k in range(1, n + 1))
 
 
+async def test_draft_beats_ensure_paragraph_break(store, make_llm):
+    """P61-B18：模型逐拍输出首尾不带换行时，落盘正文两拍之间必须补空行（\\n\\n），
+    不得出现「这种活我干过。后院，马厩塌了半边顶」式跨场景零换行焊接。"""
+    write_chapters(store, [chapter(1, "题一", beats("一之起", "一之承"))])
+    beat1 = _vary("甲沿着山道往前走，天色一点点暗下来，远处传来鸟叫。") + "他拍了拍袖口。"
+    beat2 = _vary("乙在河边生起火，把湿透的衣角凑近火苗。")
+    state = {"draft": 0}
+
+    def router(body):
+        prompt = body["messages"][-1]["content"]
+        if body.get("stream"):
+            which = state["draft"]
+            state["draft"] += 1
+            return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
+        if "【待审正文】" in prompt:
+            return json.dumps({"pass": True, "issues": []}, ensure_ascii=False), U(3, 4)
+        if "【资源目录（可挑选的内容）】" in prompt:
+            return SELECT_OK, U(1, 2)
+        if "你是小说记忆整理员" in prompt:
+            return EXTRACT_OK, U(2, 3)
+        if "你是 AI 腔侦察员" in prompt:
+            return json.dumps({"issues": []}, ensure_ascii=False), U(3, 4)
+        raise AssertionError(f"路由不到：{prompt[:80]}")
+
+    llm, _calls = make_llm(router)
+    await run_tool(store, llm, Collector(), {"plot_id": "1-1"})
+    doc = store.read_chapter(1)
+    assert doc.meta["status"] == "done"
+    assert "他拍了拍袖口。\n\n" in doc.body
+    spans = doc.meta.get("beat_spans", {}).get("spans")
+    if spans:
+        assert doc.body[spans[0][1]:spans[1][0]] == "\n\n"
+
+
 async def test_blocking_revise_and_deaify_snapshot_reflects_final(store, make_llm):
     """blocking → revise 一轮收敛 → deaify 定点落地：快照 deaified=True 且
     flavor_score/flavor_items 是对终稿独立 detect 的值（去味前旧分不得进快照）；
