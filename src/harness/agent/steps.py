@@ -69,7 +69,12 @@ def parse_step(response) -> StepDecision:
 
 
 def _parse_content(content: str) -> StepDecision | None:
-    """从 content 提取第一个含 thought/action 键的可解析 JSON 对象。"""
+    """从 content 提取第一个含 thought/action（或并行只读 actions）的可解析 JSON 对象。
+
+    B22：提示词示例允许模型在 JSON 里提交 ``actions: [{"action":..., "args":...}, ...]``。
+    此前只认单数 ``action``，在 ``parse_step`` 阶段就把合法并行批拦成解析失败（连烧 noop）。
+    这里取首项作为步决策（供 run 循环记账与过白名单门），完整数组由 ``_parallel_calls`` 消费。
+    """
     for obj in _iter_json_objects(content):
         if "thought" in obj and "action" in obj:
             say = obj.get("say")
@@ -80,6 +85,17 @@ def _parse_content(content: str) -> StepDecision | None:
                 action=str(obj["action"]),
                 args=dict(args) if isinstance(args, dict) else {},
             )
+        if "thought" in obj and isinstance(obj.get("actions"), list) and obj["actions"]:
+            first = obj["actions"][0]
+            if isinstance(first, dict) and isinstance(first.get("action"), str):
+                say = obj.get("say")
+                args = first.get("args")
+                return StepDecision(
+                    thought=str(obj["thought"]),
+                    say=str(say) if say is not None else None,
+                    action=first["action"],
+                    args=dict(args) if isinstance(args, dict) else {},
+                )
     return None
 
 

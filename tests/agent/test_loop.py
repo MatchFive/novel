@@ -310,6 +310,24 @@ def test_parallel_readonly_calls_in_one_step(store):
     assert {e["payload"]["tool"] for e in results} == {"list_world", "list_characters"}
 
 
+def test_b22_parallel_actions_json_in_content_runs_batch(store):
+    """B22 端到端：模型按提示词示例在 content JSON 里回 actions 数组 → 不烧 noop_streak，
+    两个只读工具全部真执行，下一正常收工。"""
+    par = json.dumps({
+        "thought": "先读陆沉舟卡和世界观清单",
+        "actions": [{"action": "get_character", "args": {"name": "陆沉舟"}},
+                    {"action": "list_world", "args": {}}],
+    }, ensure_ascii=False)
+    loop, _llm, events, _state = make_loop(store, [par, _finish()])
+    result = asyncio.run(loop.run())
+    assert result.status == "done"
+    tail = events.tail(100)
+    assert "步决策解析失败" not in [e["payload"].get("observation", "")
+                                    for e in tail if e["kind"] == "tool_result"]
+    results = [e for e in tail if e["kind"] == "tool_result"]
+    assert {e["payload"]["tool"] for e in results} == {"get_character", "list_world"}
+
+
 def test_plan_approval_triggers_git_snapshot(store, monkeypatch):
     """P35 挂点：规划确认门通过（plan_approved 落盘后）→ auto_snapshot（reason=审批通过）。"""
     import harness.snapshot as snap

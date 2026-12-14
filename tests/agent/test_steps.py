@@ -22,6 +22,18 @@ def test_both_protocols_fail_raises():
         parse_step({"content": "完全不是 JSON"})
 
 
+def test_b22_parallel_actions_in_content_parses_first_action():
+    """B22：提示词示例的 content JSON {"thought":..., "actions":[...]} 不再被 parse_step 拒掉——
+    取首个 action 作为步决策（供 run 循环记账/过白名单门），完整数组仍由 _parallel_calls 消费。"""
+    content = ('{"thought": "先摸清现状", "say": "看卡和设定", "actions": ['
+               '{"action": "get_character", "args": {"name": "陆沉舟"}}, '
+               '{"action": "list_world", "args": {}}]}')
+    d = parse_step({"content": content})
+    assert d.action == "get_character"
+    assert d.args == {"name": "陆沉舟"}
+    assert d.say == "看卡和设定"
+
+
 def test_trim_one_pass_no_while_loop():
     long_line = "字" * 5000
     out = trim_observation("\n".join([long_line, "短行", long_line]))  # noqa: FLY002
