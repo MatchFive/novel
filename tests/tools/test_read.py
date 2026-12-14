@@ -96,6 +96,22 @@ def test_get_character_not_found(populated):
     assert "未找到" in text and "查无此人" in text
 
 
+def test_get_character_expands_profile_lines_surviving_trim(store):
+    """B20：profile 逐字段成行（不压单行 JSON），过 trim_observation 后 motivation/background 不被截没。"""
+    from harness.agent.steps import trim_observation
+    store.upsert_character({
+        "name": "陆沉舟", "role_type": "protagonist",
+        "profile": {"speech_style": "短句直接。" * 80,
+                    "identity": "冒名男爵奥斯瓦尔德·维恩",
+                    "motivation": "查清林知夏为何像那个精灵刺客",
+                    "background": "蓝星福利院出身，与林知夏相依到高中毕业"},
+    })
+    trimmed = trim_observation(get_character(store, {"name": "陆沉舟"}))
+    assert "\nmotivation：查清林知夏为何像那个精灵刺客" in f"\n{trimmed}"
+    assert "与林知夏相依到高中毕业" in trimmed
+    assert all(len(line) <= 240 for line in trimmed.splitlines())
+
+
 def test_list_world_empty(store):
     text = list_world(store, {})
     assert "无世界观" in text

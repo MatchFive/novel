@@ -346,7 +346,12 @@ def character_digest(cards: list[dict], bg_limit: int = 260) -> str:
         aliases = str(c.get("aliases") or "").strip()
         if aliases:
             tag += f"｜别名：{aliases}"
-        lines.append(f"{c.get('name')}({tag})" + (f"：{one}" if one else ""))
+        extra = ""
+        for field, label in (("motivation", "动机"), ("identity", "身份")):
+            val = str(as_text(prof.get(field)) or "").strip()
+            if val:
+                extra += f"｜{label}：{val[:120]}"
+        lines.append(f"{c.get('name')}({tag})" + (f"：{one}" if one else "") + extra)
     return "\n".join(lines)
 
 

@@ -246,6 +246,16 @@ class TestCharacterDigest:
         assert pure.character_digest(cards) == "B(角色)：沉稳"
         assert pure.character_digest([{"name": "C"}]) == "C(角色)"
 
+    def test_digest_includes_motivation_and_identity(self):
+        """B20 / P59-M1：跨卡专名常落在 motivation/identity（如女主蓝星名），不能只给 background。"""
+        cards = [{"name": "陆沉舟", "role_type": "protagonist",
+                  "profile": {"background": "背" * 300,
+                              "motivation": "查清林知夏为何像那个精灵刺客",
+                              "identity": "冒名男爵奥斯瓦尔德·维恩"}}]
+        out = pure.character_digest(cards)
+        assert "查清林知夏为何像那个精灵刺客" in out
+        assert "冒名男爵奥斯瓦尔德·维恩" in out
+
 
 class TestScaleBlock:
     def test_without_arc(self):

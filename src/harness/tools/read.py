@@ -99,10 +99,19 @@ def get_character(store: ProjectStore, args: dict) -> str:
     for key, value in meta.items():
         if key == "name" or value is None:
             continue
-        text = as_text(value)
-        if text is None:
+        if isinstance(value, dict):
+            # B20：dict（profile/arc）逐字段成行——单行 JSON 超 240 字会被 trim_observation
+            # 中间压掉，把跨卡一致性关键字段（motivation/background 里的蓝星名）截没。
+            for sub, subval in value.items():
+                if isinstance(subval, list):
+                    for idx, item in enumerate(subval):
+                        lines.append(f"{key}.{sub}[{idx}]：{as_text(item) or ''}")
+                else:
+                    lines.append(f"{sub}：{as_text(subval) or ''}")
             continue
-        lines.append(f"{key}：{text}")
+        text = as_text(value)
+        if text is not None:
+            lines.append(f"{key}：{text}")
     return "\n".join(lines)
 
 
