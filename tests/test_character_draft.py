@@ -272,6 +272,32 @@ async def test_draft_tool_gate_cancel_skips_card(tmp_path, fake_llm, project):
         store.read_character("苏晚")
 
 
+async def test_draft_tool_cancel_note_and_gate_summary(tmp_path, fake_llm, project):
+    """P59-M2：确认门附身份/动机摘要；取消备注回传观测首行，后续行仍为纯 JSON。"""
+    from harness.run.approval import ApprovalUI, Choice
+    from harness.tools.characters import draft_character
+
+    info, store = project
+    prof = {k: "" for k in PROFILE_KEYS}
+    prof["identity"] = "灰杉领男爵（冒名）"
+    prof["motivation"] = "查清林知夏为何像精灵刺客"
+    llm = fake_llm([_Resp(_payload(name="瑟洛薇", role_type="protagonist",
+                                   profile=prof, arc={"stages": []}))])
+    seen: list[str] = []
+
+    def ask(q, o, m=False, note=None):
+        seen.append(q)
+        return Choice(indices=[1], note="蓝星名统一为林知夏")
+
+    result = await draft_character(store, llm, _prompts(info), None,
+                                   {"name": "瑟洛薇", "role_type": "protagonist"},
+                                   ui=ApprovalUI(ask=ask))
+    assert "灰杉领男爵" in seen[0] and "林知夏" in seen[0]
+    assert "蓝星名统一为林知夏" in result.text.splitlines()[0]
+    payload = json.loads("\n".join(result.text.splitlines()[1:]))
+    assert payload["name"] == "瑟洛薇"
+
+
 # ------------------------------------------------------------------ web 路由
 
 @pytest.fixture

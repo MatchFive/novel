@@ -101,18 +101,26 @@ async def draft_character(store: ProjectStore, llm: OpenAICompatClient,
     ui = ui or ApprovalUI()
     role_label = ROLE_GUIDES[card["role_type"]][0]
     alias = f"｜别名：{'、'.join(card['aliases'])}" if card.get("aliases") else ""
-    personality = str(card.get("profile", {}).get("personality") or "")[:40]
+    prof = card.get("profile", {})
+    personality = str(prof.get("personality") or "")[:40]
+    identity = str(prof.get("identity") or "").strip()[:60]
+    motivation = str(prof.get("motivation") or "").strip()[:80]
+    extra = (f"\n身份：{identity}" if identity else "") + \
+            (f"\n动机：{motivation}" if motivation else "")
     question = (f"draft_character 起草了角色卡《{card['name']}》（{role_label}）{alias}"
-                f"｜{personality}\n（批准 = 落卡写盘；取消 = 不落卡，草稿附观测）")
+                f"｜{personality}{extra}\n（批准 = 落卡写盘；取消 = 不落卡，草稿附观测）")
     options = [f"落卡：{card['name']}（{role_label}）", "取消（不落卡）"]
     try:
         choice = await ask_ui_async(ui, question, options)
     except ApprovalCancelled:
         choice = None
     if choice is None or choice.indices != [0]:
-        return ToolResult(text=("draft_character 完成：未落卡（已取消；草稿 JSON 附后，"
-                                "确认后可重新起草或经 edit_by_command 落卡）：\n"
-                                + json.dumps(card, ensure_ascii=False)), usage=None)
+        note = (choice.note or "").strip() if choice is not None else ""
+        return ToolResult(
+            text=("draft_character 完成：未落卡（已取消"
+                  + (f"；审批备注：{note}" if note else "")
+                  + "；草稿 JSON 附后，确认后可重新起草或经 edit_by_command 落卡）：\n"
+                  + json.dumps(card, ensure_ascii=False)), usage=None)
 
     save_character_card(store, EventLog(store.root), card)
     note = await _refresh_cast_memory(store=store, llm=llm, prompts=prompts,
