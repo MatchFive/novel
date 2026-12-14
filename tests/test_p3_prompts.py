@@ -138,3 +138,12 @@ def test_draft_continue_scene_dialogue_no_forced_simile_quota(loader):
     assert "每拍 1~2 处" not in text
     assert "硬凑比喻" in text
     assert "捧场王" in text
+
+
+def test_p62_micro_syntactic_ai_flavor_rules(loader):
+    """P62：句法级 AI 腔（装冷酷单发短句／机械三连清单／总起复述／战术解说）进写作与审查四端。"""
+    for key in ("task.draft_continue", "task.draft_review",
+                "task.draft_deaify", "task.draft_flavor_scan"):
+        text = loader.get(key)
+        for kw in ("装冷酷短句", "三连清单", "总起复述", "战术解说"):
+            assert kw in text, f"{key} 缺少句法级 AI 腔判据：{kw}"
