@@ -264,10 +264,13 @@ def _rewrite_spans_in_place(store: ProjectStore, doc: ChapterDoc,
 
 
 async def fix_issue(*, store: ProjectStore, mem, llm, prompts: PromptLoader, settings,
-                    issue: Issue, emit=None, ui: ApprovalUI | None = None) -> str:
+                    issue: Issue, emit=None, ui: ApprovalUI | None = None,
+                    confirm: bool = True) -> str:
     """修复一条 audit issue（见模块 docstring）。返回观测文本。
 
     ``ui`` 为可选确认门注入点（默认自建 ``ApprovalUI()``；测试注入假 ask）。
+    ``confirm=False`` 用于 agent 写作 run（已获正文写作授权）：跳过逐条 diff 确认卡，
+    直接就地改写；缺省 ``True`` 保持 REPL/Web 人工终裁口径。
     ``emit`` 为预留观测口——本轮**不新增事件 kind**（设计附录 E 未列 issue_fixed），
     与 ``reextract_chapter`` 的同款处理一致。
     """
@@ -309,15 +312,16 @@ async def fix_issue(*, store: ProjectStore, mem, llm, prompts: PromptLoader, set
     if new_body == doc.body:
         return "修复无变化：替换文本与原文一致，issue 保持 pending"
 
-    diff = _unified_diff(f"chapters/{doc.seq:04d}.md", doc.body, new_body)
-    question = (f"审计 issue {issue.id}：{issue.title}\n"
-                f"待修复片段：{quote}\n\n{diff}\n\n确认应用？")
-    try:
-        choice = await ask_ui_async(ui, question, ["应用修复", "取消"], multi=False)
-    except ApprovalCancelled:
-        return "已取消，issue 保持 pending"
-    if not choice.indices or choice.indices[0] != 0:
-        return "已取消，issue 保持 pending"
+    if confirm:
+        diff = _unified_diff(f"chapters/{doc.seq:04d}.md", doc.body, new_body)
+        question = (f"审计 issue {issue.id}：{issue.title}\n"
+                    f"待修复片段：{quote}\n\n{diff}\n\n确认应用？")
+        try:
+            choice = await ask_ui_async(ui, question, ["应用修复", "取消"], multi=False)
+        except ApprovalCancelled:
+            return "已取消，issue 保持 pending"
+        if not choice.indices or choice.indices[0] != 0:
+            return "已取消，issue 保持 pending"
 
     # 就地改写（先于内存态更新：_rewrite_in_place 要拿**原**正文与盘上比对）
     if not _rewrite_in_place(store, doc, start, end, replacement):

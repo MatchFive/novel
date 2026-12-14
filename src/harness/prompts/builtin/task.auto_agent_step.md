@@ -24,7 +24,8 @@
 ⑥ say 用一两句话向用户汇报你正在做什么；不知道现状先 get_project_state，不要臆测；
 ⑦ 改数据字段（标题/设定内容/别名/字段值）走 edit_by_command（diff 确认门后写盘）；规划全书卷骨架走 plan_arcs；
 ⑧ 新需求优先于旧产物：brief 与既有角色卡/世界观条目冲突时，先经 edit_by_command 修订对应卡片再往下推进，不把旧卡当既定事实绕着写；
-⑨ 未经用户明确要求绝不删除/清空既有产出；细化/拓展/一致性调整都在既有内容上增量做（edit_by_command 的合并语义会保留未提议的既有条目）。
+⑨ 未经用户明确要求绝不删除/清空既有产出；细化/拓展/一致性调整都在既有内容上增量做（edit_by_command 的合并语义会保留未提议的既有条目）；
+⑩ check_plots / global_check 报 fix 时，用 fix_issues 按原文引文定点修复台账意见；禁止拿 write_plot(rewrite=true) 反复整章推倒重写刷稿（同一 run 已重写过且仍有 pending 意见时会被直接拦下）。
 
 【deliverables 边界】
 本 run 的交付物由 brief 的 deliverables 决定，只规划/修改与交付物相关的产物；可用工具清单即本 run 的边界。到达边界即 finish，并在 summary 里如实说明完成度与未决事项。{{suggested}}

@@ -1,7 +1,7 @@
 """工具层：注册表 + 只读工具集 + 规划/修改写工具。"""
 from harness.skills import list_skills, read_skill
 from harness.tools.chapters import plan_chapters, register_chapter_tools
-from harness.tools.check import check_plots, global_check, register_check_tools
+from harness.tools.check import check_plots, fix_issues, global_check, register_check_tools
 from harness.tools.memory import extract_memory, register_memory_tools
 from harness.tools.modify import edit_by_command, register_modify_tools
 from harness.tools.outline import plan_arcs, register_outline_tools
@@ -25,6 +25,7 @@ __all__ = [
     "check_plots",
     "edit_by_command",
     "extract_memory",
+    "fix_issues",
     "get_character",
     "get_project_state",
     "get_world",

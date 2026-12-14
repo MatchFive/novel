@@ -52,7 +52,7 @@ def test_deliverable_mappings_exact_sets():
                           "list_skills", "read_skill"})
     write_flow = frozenset({"edit_by_command", "write_plot", "resequence_chapters",
                             "extract_memory", "web_search",
-                            "check_plots", "global_check", "draft_character",
+                            "check_plots", "global_check", "fix_issues", "draft_character",
                             "update_character", "delete_character", "build_characters",
                             "request_plan_approval",
                             "ask_user", "set_step_plan", "complete_step", "finish", "pause"})

@@ -32,6 +32,7 @@ from harness.run import constants
 from harness.run.approval import ApprovalCancelled, ApprovalUI, ask_ui_async
 from harness.run.digest import progress_digest
 from harness.run.events import EventLog
+from harness.run.issues import IssuesStore
 from harness.run.memory import WorkMemory
 from harness.run.state import RunState
 from harness.run.whitelist import allowed_for_run
@@ -40,6 +41,7 @@ from harness.tools import (
     check_plots,
     edit_by_command,
     extract_memory,
+    fix_issues,
     global_check,
     master_plan,
     plan_arcs,
@@ -148,6 +150,9 @@ _FALLBACK_SIG = {
                     "抽样正文，检查效果与目标达成（目标/限制/人物/结构），逐条判定验收清单；"
                     "问题落 issues 台账并可逐章打回重写；传 editor_mode=\"on\" 用责编签约视角"
                     "（黄金三章/追读）验收",
+    "fix_issues": "fix_issues(args: {chapter_id?, limit?}) -> 定点修复台账 pending 验收意见："
+                  "按原文引文定位就地改写（自动重提记忆并置 resolved，免逐条确认）；"
+                  "check_plots/global_check 报 fix 后用本工具，禁止反复 write_plot(rewrite=true) 刷稿",
     "draft_character": "draft_character(args: {name, role_type: protagonist/major/supporting/daily, requirement?})"
                        " -> 起草一张角色卡（role_type 只收英文枚举：protagonist=主角 / major=重要配角 /"
                        " supporting=配角 / daily=日常；内置人确认门：批准才落卡写盘，取消 = 草稿附观测不落卡）",
@@ -187,6 +192,9 @@ class AgentLoop:
         self.prompts = prompts
         self.deliverables = list(deliverables)
         self.settings = settings
+        # B19：本 run 内 write_plot(rewrite=true) 成功次数——已整章重写过且台账仍有
+        # pending 验收意见时，禁止再次推倒重写刷稿，指路 fix_issues 定点修。
+        self._rewrite_count = 0
 
     # ------------------------------------------------------------------ 主循环
 
@@ -317,7 +325,7 @@ class AgentLoop:
                     per_tool = {action: outcome}
                 elif action in ("plan_arcs", "edit_by_command", "master_plan", "plan_chapters",
                                 "write_plot", "extract_memory", "web_search",
-                                "check_plots", "global_check",
+                                "check_plots", "global_check", "fix_issues",
                                 "draft_character", "update_character",
                                 "delete_character", "build_characters"):
                     obs, outcome, tool_usage = await self._async_tool(action, decision.args)
@@ -479,8 +487,19 @@ class AgentLoop:
                 result = await plan_chapters(self.store, self.llm, self.prompts, self.settings,
                                              self.events.append, args)
             elif action == "write_plot":
+                if args.get("rewrite") and self._rewrite_count >= 1:
+                    pending = IssuesStore(self.store.root).list("pending")
+                    if pending:
+                        obs = (f"NOPROGRESS：本 run 已整章重写 {self._rewrite_count} 次，"
+                               f"台账仍有 {len(pending)} 条 pending 验收意见——禁止反复 "
+                               "write_plot(rewrite=true) 整章刷稿（新稿只会引入新的随机问题）。"
+                               "请改用 fix_issues 按引文定点修复；无引文的全局意见如实写入 "
+                               "finish 汇报，交由人工裁决。")
+                        return obs, "noop", None
                 result = await write_plot(self.store, self.llm, self.prompts, self.settings,
                                           self.events.append, args, ui=self.ui)
+                if args.get("rewrite") and self._classify(result.text) == "ok":
+                    self._rewrite_count += 1
             elif action == "plan_arcs":
                 result = await plan_arcs(self.store, self.llm, self.prompts, self.settings, args)
             elif action == "extract_memory":
@@ -495,6 +514,9 @@ class AgentLoop:
             elif action == "global_check":
                 result = await global_check(self.store, self.llm, self.prompts,
                                             self.settings, args)
+            elif action == "fix_issues":
+                result = await fix_issues(self.store, self.llm, self.prompts,
+                                          self.settings, args, emit=self.events.append)
             elif action == "draft_character":
                 # P40c：四角色工具核心均为协程，必须在本循环 await——走 _sync_tool 的
                 # to_thread → _run_sync 会让 LLM client（连接池属本循环）跨循环复用，
