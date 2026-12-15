@@ -218,6 +218,39 @@ async def test_extract_purge_before_write_idempotent(mem, tmp_path):
     assert state.count("- 甲｜") == 1                     # state 无重复行
 
 
+async def test_reextract_replaces_same_chapter_world_entries(mem, store, tmp_path):
+    """B25：同章重提记忆时替换该章旧 world 条目，而非换 key 名无限追加近重复。
+
+    后续章（seq=2）写入的 world 状态不受第 1 章重提影响。
+    """
+    store.write_chapter(doc(seq=1))
+    store.write_chapter(doc(seq=2, title="题二"))
+
+    def payload_with_world(world):
+        return json.dumps({"events": [], "character_events": [], "info_updates": [],
+                           "promise_updates": [],
+                           "state_updates": {"characters": [], "world": world}},
+                          ensure_ascii=False)
+
+    runs = [
+        (doc(seq=1), [{"kind": "system", "key": "灰杉领猎灵令",
+                       "value": "尚缺两份", "importance": 4}]),
+        (doc(seq=2), [{"kind": "resource", "key": "灰杉领粮仓",
+                       "value": "2420石", "importance": 5}]),
+        (doc(seq=1), [{"kind": "system", "key": "灰杉领猎灵令缺口",
+                       "value": "尚缺两份", "importance": 4}]),
+    ]
+    for chapter_doc, world in runs:
+        status = await extract_chapter_memory(
+            mem=mem, llm=FakeLLM([payload_with_world(world)]),
+            prompts=loader(tmp_path / "home"), settings=make_settings(),
+            doc=chapter_doc, cast_cards=CAST)
+        assert status == "extracted"
+
+    keys = set(mem.read_state()["world"])
+    assert keys == {("system", "灰杉领猎灵令缺口"), ("resource", "灰杉领粮仓")}
+
+
 async def test_extract_skips_unknown_characters(mem, tmp_path, caplog):
     """裁定 1：character_events/state_updates 中的名册外角色名一律跳过（含日志）。"""
     llm = FakeLLM([extract_payload()])

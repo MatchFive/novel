@@ -190,6 +190,30 @@ def test_apply_updates_status_validation(store):
     assert store.read_state()["characters"]["林凡"]["status"] == "dead"
 
 
+def test_replace_world_seq_keeps_later_chapter_update(store):
+    """B25：replace_world_seq 只清 updated==seq 的旧条目，不冲掉后续章的同 key 更新。"""
+    store.apply_state_updates({"world": [
+        {"kind": "system", "key": "猎灵令", "label": "旧缺口", "value": "两份"},
+        {"kind": "system", "key": "仓权", "label": "旧仓权", "value": "临时接管"},
+    ]}, seq=1)
+    store.apply_state_updates({"world": [
+        {"kind": "system", "key": "猎灵令", "label": "已清缴", "value": "零"},
+    ]}, seq=2)
+    store.apply_state_updates({"world": [
+        {"kind": "system", "key": "仓权", "label": "新仓权", "value": "男爵执掌"},
+    ]}, seq=1, replace_world_seq=True)
+    world = store.read_state()["world"]
+    assert world[("system", "猎灵令")]["label"] == "已清缴"
+    assert world[("system", "猎灵令")]["updated"] == 2
+    assert world[("system", "仓权")]["label"] == "新仓权"
+    assert world[("system", "仓权")]["updated"] == 1
+    # 默认 upsert 行为不变（不删未重提的同章旧 key）
+    store.apply_state_updates({"world": [
+        {"kind": "system", "key": "仓权", "value": "再改"},
+    ]}, seq=1)
+    assert store.read_state()["world"][("system", "仓权")]["value"] == "再改"
+
+
 def test_rename_remaps_anchors_and_state(store):
     layers = _layers()
     layers["promise_updates"][0]["due"] = 1     # 到期锚点恰好=old，验证重映射

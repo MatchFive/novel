@@ -629,6 +629,32 @@ async def test_brief_slots_fallback(tmp_path):
     assert "不写系统面板" in vars_["constraints"]
 
 
+async def test_global_check_small_scope_includes_full_chapter_tail(tmp_path):
+    """B24：显式限定少量章（≤3 章）验收时，samples 给全章正文并标注「全章正文」。
+
+    旧行为即使只验第 1 章也截前 500 字 → 判官看不到章尾，报出「只有开头抽样」的
+    误报或幻觉引文；大范围验收仍保留 500 字分层抽样以控制上下文。
+    """
+    from harness.check.context import global_check_vars
+
+    _info, store, mem = _setup(tmp_path)
+    tail_marker = "章尾独有标记：银戒与封蜡。"
+    _chapter(store, 1, body="开头铺垫。" * 150 + tail_marker)
+    vars_ = global_check_vars(store=store, mem=mem, goals="目标", constraints="限制",
+                              premise="需求", chapters=store.list_chapters())
+    assert tail_marker in vars_["samples"]
+    assert "全章正文" in vars_["samples"]
+
+    # 大范围（>3 章）：仍按每章 500 字抽样，不塞全章
+    for seq in range(2, 6):
+        _chapter(store, seq, body=f"第{seq}章开头。" * 150 + f"第{seq}章章尾标记")
+    docs = store.list_chapters()
+    vars_all = global_check_vars(store=store, mem=mem, goals="目标", constraints="限制",
+                                 premise="需求", chapters=docs)
+    assert "第1章章尾标记" not in vars_all["samples"]
+    assert "第5章章尾标记" not in vars_all["samples"]
+
+
 async def test_brief_absent_defaults(tmp_path):
     """没有 state.json → premise/goals「（未提供）」、constraints「（无）」。"""
     from harness.check.context import brief_context

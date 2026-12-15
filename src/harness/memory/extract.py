@@ -303,7 +303,7 @@ async def extract_chapter_memory(*, mem: MemoryStore, llm: OpenAICompatClient,
                              {"events": events, "character_events": cevents,
                               "info_updates": infos, "promise_updates": promises,
                               "state_updates": _state_layer(state_updates)})
-    mem.apply_state_updates(state_updates, seq)
+    mem.apply_state_updates(state_updates, seq, replace_world_seq=True)
     log.info("记忆提取：第%s章 → 事件 %d / 经历 %d / 信息 %d / 承诺 %d / 现状角色 %d"
              "（seen %d）/ 世界 %d", seq, len(events), len(cevents), len(infos),
              len(promises), len(named), len(state_updates["characters"]),

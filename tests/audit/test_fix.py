@@ -135,6 +135,32 @@ async def test_fix_happy_path(tmp_path):
     assert QUOTE in seen[0] and NEW_TEXT in seen[0]
 
 
+async def test_fix_rejects_doubled_or_unbalanced_quotes(tmp_path):
+    """B24：LLM 补丁引入叠引号（““…””）或破坏全章引号配对 → 拒绝写盘、不重建记忆。
+
+    生产事故：为消年龄疑点重复，自动补丁把台词改成 `““封蜡的印戳…””`，
+    正文被写坏、后续记忆提取又把乱码当设定重提。
+    """
+    quoted_body = '甲收刀：“夜风吹过山寨。”乙点头。'
+    for bad_replacement in ('““夜风吹过山寨。””', '“夜风吹过山寨。'):
+        info, store, mem, issues = _project(tmp_path, chapters=1)
+        store.write_chapter(ChapterDoc(seq=1, meta={"seq": 1, "title": "第1章",
+                                                  "status": "done"}, body=quoted_body))
+        issue = issues.add("check", "引文问题", "需要修订",
+                           "“夜风吹过山寨。”", chapter=1)
+        llm = FakeLLM([fix_payload(bad_replacement)])
+        text = await fix_issue(store=store, mem=mem, llm=llm, prompts=prompts_for(store.root),
+                               settings=make_settings(), issue=issue,
+                               ui=_ui()[0], confirm=False)
+        assert "引号" in text and "保持 pending" in text
+        assert store.read_chapter(1).body == quoted_body
+        assert issues.list("pending")[0].id == issue.id
+        # 未写盘 → 不触发记忆重提取（只有 consistency_fix 那一次调用）
+        assert len(llm.calls) == 1
+        assert not (mem.root / "memory" / "0001.md").exists()
+        assert info.path
+
+
 async def test_fix_quote_not_found_stays_pending(tmp_path):
     """quote 定位不到 → 如实说明 + issue 保持 pending；零 LLM 调用、零写盘。"""
     _info, store, mem, issues = _project(tmp_path)

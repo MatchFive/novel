@@ -153,6 +153,37 @@ def test_loop_dispatches_fix_issues(store):
     assert any("resolved 1" in o for o in _obs(events, "fix_issues"))
 
 
+def test_third_global_check_same_scope_blocked(store):
+    """B24：同一 chapter_ids 范围成功验收 2 次后，第 3 次直接 noop 熔断（零 LLM）。
+
+    不同范围（如 [2]）不受影响；否则 fix_issues → global_check 可无限空转，
+    每轮重新抽样/重提记忆，把随机误报越修越多。
+    """
+    for seq in (1, 2):
+        store.write_chapter(ChapterDoc(
+            seq=seq, meta={"seq": seq, "title": f"题{seq}", "status": "done"},
+            body=f"第{seq}章正文。"))
+    check_resp = json.dumps({"verdict": "pass", "issues": []}, ensure_ascii=False)
+    finish = json.dumps({"thought": "done", "action": "finish", "args": {"summary": "ok"}})
+    loop, llm, events = make_loop(store, [
+        _call("global_check", {"chapter_ids": [1]}), check_resp,
+        _call("global_check", {"chapter_ids": [1]}), check_resp,
+        _call("global_check", {"chapter_ids": [1]}),          # 第 3 次同 scope：熔断
+        _call("global_check", {"chapter_ids": [2]}), check_resp,
+        finish,
+    ])
+    result = asyncio.run(loop.run())
+    assert result.status == "done"
+    obs = _obs(events, "global_check")
+    assert len(obs) == 4
+    assert "验收完成" in obs[0] and "验收完成" in obs[1]
+    assert "NOPROGRESS" in obs[2] and "global_check" in obs[2]
+    assert "验收完成" in obs[3]
+    # 仅前两次 [1] 与一次 [2] 真正调了验收 LLM（其余为 agent 步决策调用）
+    check_calls = [c for c in llm.calls if "【已完成章节（含每章审核快照）】" in c["prompt"]]
+    assert len(check_calls) == 3
+
+
 def test_second_full_rewrite_blocked_while_issues_pending(store):
     beats = [{"pov": "甲", "location": "山道", "event": "一之起", "weight": 1}]
     doc = ChapterDoc(seq=1, meta={"seq": 1, "title": "题一", "status": "done",

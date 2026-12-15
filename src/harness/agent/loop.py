@@ -195,6 +195,9 @@ class AgentLoop:
         # B19：本 run 内 write_plot(rewrite=true) 成功次数——已整章重写过且台账仍有
         # pending 验收意见时，禁止再次推倒重写刷稿，指路 fix_issues 定点修。
         self._rewrite_count = 0
+        # B24：本 run 内同一 chapter_ids 范围 global_check 成功次数——修完再验两次即可，
+        # 第 3 次起熔断，防止 global_check ↔ fix_issues 靠随机误报无限空转。
+        self._global_check_counts: dict[tuple, int] = {}
 
     # ------------------------------------------------------------------ 主循环
 
@@ -469,6 +472,21 @@ class AgentLoop:
 
     # ------------------------------------------------------------------ 执行分发
 
+    @staticmethod
+    def _check_scope_key(args: dict) -> tuple:
+        """规范化 global_check 的 chapter_ids 为可哈希 scope（未指定/空列表 → 全书）。"""
+        ids = args.get("chapter_ids")
+        if isinstance(ids, (list, tuple)) and ids:
+            norm = []
+            for x in ids:
+                try:
+                    norm.append(int(x))
+                except (TypeError, ValueError):
+                    continue
+            if norm:
+                return tuple(sorted(set(norm)))
+        return ("all",)
+
     async def _async_tool(self, action: str, args: dict) -> tuple[str, str, CompletionUsage | None]:
         """LLM 重型工具（P1 plan_arcs/edit_by_command + P2 master_plan/plan_chapters +
         P3 write_plot + P5 extract_memory + P6 check_plots/global_check）：直接 await
@@ -512,8 +530,18 @@ class AgentLoop:
                 result = await check_plots(self.store, self.llm, self.prompts,
                                            self.settings, args)
             elif action == "global_check":
+                scope = self._check_scope_key(args)
+                checked = self._global_check_counts.get(scope, 0)
+                if checked >= 2:
+                    obs = (f"NOPROGRESS：同一验收范围（{args.get('chapter_ids') or '全书'}）"
+                           f"已成功验收 {checked} 次——禁止继续 global_check ↔ fix_issues "
+                           "空转复检（随机误报会越修越多）。请改用 finish 收尾，并在汇报中"
+                           "如实列出剩余意见，交由人工裁决。")
+                    return obs, "noop", None
                 result = await global_check(self.store, self.llm, self.prompts,
                                             self.settings, args)
+                if self._classify(result.text) == "ok":
+                    self._global_check_counts[scope] = checked + 1
             elif action == "fix_issues":
                 result = await fix_issues(self.store, self.llm, self.prompts,
                                           self.settings, args, emit=self.events.append)

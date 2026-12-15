@@ -326,12 +326,17 @@ class MemoryStore:
                     state["world"][(entry["kind"], entry["key"])] = entry
         return state
 
-    def apply_state_updates(self, updates: dict, seq: int) -> None:
+    def apply_state_updates(self, updates: dict, seq: int, *,
+                            replace_world_seq: bool = False) -> None:
         """把 state_updates 投影进 state.md（seed :193-260 语义，见模块 docstring）。
 
         只写明确给出的字段；单调守卫 ``seq < updated`` 整角色跳过；``locked`` 字段
         跳过；status 只接受 alive/dead/exited/missing（非法值跳过该字段 + 记日志）；
         世界按 (kind,key) upsert；last_seen 只增。整文件重写但保留三节骨架结构。
+
+        ``replace_world_seq=True``（记忆重提路径，B25）：upsert 前先剔除
+        ``updated == seq`` 的旧 world 条目——同章重提若换了 key 名，旧条目会被
+        替换而不是与旧章残留无限并列；后续章（``updated > seq``）的条目不动。
         """
         updates = updates if isinstance(updates, dict) else {}
         path = self.root / "memory" / "state.md"
@@ -365,6 +370,10 @@ class MemoryStore:
                     nxt["last_seen"] = seq    # last_seen 单调只增（seed :250-260）
                 chars[name] = nxt
             world = state["world"]
+            if replace_world_seq:
+                world = {k: v for k, v in world.items()
+                         if _as_int(v.get("updated")) != seq}
+                state["world"] = world
             for wi in (x for x in as_list(updates.get("world")) if isinstance(x, dict)):
                 key = (as_text(wi.get("key")) or as_text(wi.get("label")) or "").strip()
                 if not key:

@@ -19,7 +19,7 @@
 | constraints | brief 的 ``constraints[]`` 逐行「- xxx」，空则「（无）」 |
 | tree | ``harness.run.digest.progress_digest(store)``（卷/情节树） |
 | chapters / chapter_summaries | 每章一行「第N章《title》｜目标：objective｜状态：status」 |
-| samples | **抽样**章的正文开头 ``SAMPLE_CHARS_PER_CHAPTER``（500）字，每章一块 |
+| samples | 小范围（≤3 章）给**全章正文**并标注「全章正文」；大范围给**抽样**章正文开头 ``SAMPLE_CHARS_PER_CHAPTER``（500）字，每章一块 |
 | open_issues / scan_issues | issues 台账的 pending 条目，每条一行「[id] title（source）」 |
 | open_promises | **未兑现承诺**：章记忆 promise_updates（status 未明确回收） |
 | plot_plans | 每卷的情节：每条一行「卷N 情节seq《title》｜状态：status｜概要：summary」 |
@@ -68,6 +68,10 @@ NO_CHECKLIST = "（无）"
 NO_VALUE = "（未提供）"
 #: 槽内字段为空时的占位（目标 / 状态 / 概要）
 _EMPTY = "—"
+#: 显式限定验收范围不超过该章数时，samples 槽给全章正文而非开头抽样（B24）
+SMALL_SCOPE_FULL_CHAPTERS = 3
+#: 全章正文的安全上限（防手工超长章撑爆验收上下文）
+FULL_SAMPLE_MAX_CHARS = 20000
 
 
 def _warn_broken(path, exc: FileFormatError) -> None:
@@ -134,16 +138,23 @@ def chapter_lines(chapters: list[ChapterDoc]) -> str:
     return "\n".join(lines) if lines else NO_CHECKLIST
 
 
-def samples_text(chapters: list[ChapterDoc]) -> str:
-    """抽样章的正文开头 ``SAMPLE_CHARS_PER_CHAPTER`` 字，每章一块。
+def samples_text(chapters: list[ChapterDoc], *, full: bool = False) -> str:
+    """抽样章正文，每章一块。
 
-    块头带章号与标题——模型据此知道这段正文属于哪一章（正文逐字截取，不改一个字）。
+    ``full=True``（小范围验收）：给全章正文（上限 ``FULL_SAMPLE_MAX_CHARS``），
+    块头标注「全章正文」；``full=False``（大范围验收）：截开头
+    ``SAMPLE_CHARS_PER_CHAPTER`` 字。块头带章号与标题——模型据此知道这段正文
+    属于哪一章、证据边界在哪里（正文逐字截取，不改一个字）。
     """
     blocks = []
     for d in chapters or []:
         title = (as_text(d.meta.get("title")) or "").strip()
-        body = strip_edges((d.body or "")[:SAMPLE_CHARS_PER_CHAPTER])
-        blocks.append(f"【第{d.seq}章《{title}》】\n{body}")
+        if full:
+            body = strip_edges((d.body or "")[:FULL_SAMPLE_MAX_CHARS])
+            blocks.append(f"【第{d.seq}章《{title}》（全章正文）】\n{body}")
+        else:
+            body = strip_edges((d.body or "")[:SAMPLE_CHARS_PER_CHAPTER])
+            blocks.append(f"【第{d.seq}章《{title}》】\n{body}")
     return "\n\n".join(blocks) if blocks else NO_CHECKLIST
 
 
@@ -263,7 +274,8 @@ def global_check_vars(*, store: ProjectStore, mem, goals: str, constraints: str,
     open_issues / open_promises /（stage_checklist_items）。
 
     ``chapters`` 是本次验收涉及的章（已定稿章或调用方指定的子集）：chapters 槽逐行列
-    全部；samples 槽只放**抽样**章的正文开头（分层抽样，最新章必抽）。
+    全部；samples 槽在 ≤3 章时给**全章正文**（块头标注「全章正文」，防小范围验收只看到
+    开头而误报），大范围时只放**抽样**章的正文开头（分层抽样，最新章必抽）。
 
     ``stage`` 是清单来源的阶段（P7：全书级用 ``finish``——全书清单 + 伏笔管理，
     与 seed 的 global_check 同款）。``checklist_items`` 给了就用它（编排层已读盘 →
@@ -279,7 +291,7 @@ def global_check_vars(*, store: ProjectStore, mem, goals: str, constraints: str,
         "constraints": constraints or NO_CHECKLIST,
         "tree": progress_digest(store),
         "chapters": chapter_lines(docs),
-        "samples": samples_text(sampled),
+        "samples": samples_text(sampled, full=len(docs) <= SMALL_SCOPE_FULL_CHAPTERS),
         "open_issues": issues_text(store),
         "open_promises": unresolved_promises_text(datas, max_seq),
     }
