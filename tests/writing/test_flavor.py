@@ -6,7 +6,7 @@ import pytest
 from harness.writing import flavor
 
 RULE_NAMES_EXPECTED = [
-    "否定对偶", "二元并置", "同构递进", "动作套话", "空泛副词", "弱化副词",
+    "否定对偶", "否定对仗短句", "二元并置", "同构递进", "动作套话", "空泛副词", "弱化副词",
     "书面套词", "总结升华", "能力宣告", "过渡套话", "工程词泄漏", "格式残留",
     "短句金句化", "字数对不上", "字数元描述", "编号枚举",
     "短句独段", "比喻堆叠", "机械复读", "句长过匀", "段落复读",
@@ -15,6 +15,7 @@ RULE_NAMES_EXPECTED = [
 # 每条规则一条自造样例（必命中该规则；允许顺带命中别的规则）
 SAMPLES: dict[str, str] = {
     "否定对偶": "这不是结局，是另一个开始。",
+    "否定对仗短句": "手按在剑柄上，没拔，也没松。",
     "二元并置": "她是那么温柔，那么安静。",
     "同构递进": "风越刮越大，越吹越急。",
     "动作套话": "他深吸一口气，重新站起来。",
@@ -43,7 +44,7 @@ def test_constants():
     assert flavor.THRESHOLD == 6.0
     assert flavor.rule_names() == RULE_NAMES_EXPECTED
     assert len(flavor._SCORE_ONLY) == 11
-    assert len(flavor._SKIP_IN_QUOTE) == 5
+    assert len(flavor._SKIP_IN_QUOTE) == 6
     assert len(flavor.LEGIT_SAMPLES) == 5
 
 
@@ -84,11 +85,23 @@ def test_serious_true_with_actionable_hit():
 def test_legit_samples_never_hit_by_actionable_rules():
     # 误杀防线（附录 D.3）：可改写规则不命中任何合法样本
     actionable = set(flavor.rule_names()) - set(flavor._SCORE_ONLY)
-    assert len(actionable) == 10
+    assert len(actionable) == 11
     for sample in flavor.LEGIT_SAMPLES:
         report = flavor.detect(sample)
         bad = [h.rule for h in report.hits if h.rule in actionable]
         assert bad == []
+
+
+def test_negative_parallel_short_clause_boundaries():
+    """B26：旁白「没拔，也没松」「没笑，也没恼」命中且可改写；对白与长句不误伤。"""
+    for bad in ("手按在剑柄上，没拔，也没松。", "她没笑，也没恼。"):
+        hits = [h for h in flavor.detect(bad).hits if h.rule == "否定对仗短句"]
+        assert hits, bad
+        assert all(not h.score_only for h in hits)
+    for ok in ("“没哭，也没闹，这孩子真乖。”",
+               "“我没说不认，也没认。”",
+               "他没有拔剑，也没有退后一步。"):
+        assert "否定对仗短句" not in {h.rule for h in flavor.detect(ok).hits}, ok
 
 
 def test_skip_in_quote_rules():

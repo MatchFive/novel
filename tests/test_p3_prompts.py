@@ -157,6 +157,12 @@ def test_p62b_template_scene_opening_rules(loader):
         assert "模板化场景开场" in text, f"{key} 缺少模板化场景开场判据"
 
 
+def test_b26_flavor_scan_comma_parallel_example(loader):
+    """B26：前置味检⑤补逗号短句版「没拔，也没松」示例（原例仅句号长句导致漏判）。"""
+    text = loader.get("task.draft_flavor_scan")
+    assert "没拔，也没松" in text
+
+
 def test_p63_narrative_contract_and_style_sample(loader):
     """P63：生成端正向叙事契约（聚焦/叙述者不越权/内心留毛边）；去掉误导性的「先写感官细节」。"""
     text = loader.get("task.draft_continue")
