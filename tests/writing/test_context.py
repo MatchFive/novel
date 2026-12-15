@@ -675,3 +675,10 @@ def test_draft_context_injects_style_sample_capped(store):
     sample_path.write_text("样" * 2500, encoding="utf-8")
     dc_long = context.build_draft_context(store, _chapter_doc(), _plot(), BEATS, **base)
     assert "样" * 2000 in dc_long.user and "样" * 2001 not in dc_long.user
+
+
+def test_draft_context_system_carries_creation_method(store):
+    """P64：_creative_system 把 global.creation_method 拼进 draft_continue 的 system。"""
+    dc = context.build_draft_context(store, _chapter_doc(), _plot(), BEATS,
+                                     prev_tail="", selected=_selected(), target_beat="甲上山拜师")
+    assert "【叙事方法" in dc.system and "不临时编造" in dc.system

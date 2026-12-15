@@ -163,3 +163,14 @@ def test_p63_narrative_contract_and_style_sample(loader):
     for kw in ("叙事契约", "聚焦", "叙述者不越权"):
         assert kw in text, f"draft_continue 缺少 {kw}"
     assert "进场先落在具体动作或感官细节上" not in text
+
+
+def test_p64_creation_method_and_opening_beat_rule(loader):
+    """P64：system 槽 global.creation_method 落盘（交锋先行 + 不编角色卡未给细节）；chapter_beats 首拍对峙先行；draft_continue 禁编旧伤来历。"""
+    method = loader.get("global.creation_method")
+    for kw in ("【叙事方法", "交锋", "不临时编造"):
+        assert kw in method, f"global.creation_method 缺少 {kw}"
+    beats_tpl = loader.get("task.chapter_beats")
+    for kw in ("首拍", "对峙", "continuity_facts"):
+        assert kw in beats_tpl, f"chapter_beats 缺少 {kw}"
+    assert "不临时编造" in loader.get("task.draft_continue")
