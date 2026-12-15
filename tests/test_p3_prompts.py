@@ -147,3 +147,11 @@ def test_p62_micro_syntactic_ai_flavor_rules(loader):
         text = loader.get(key)
         for kw in ("装冷酷短句", "三连清单", "总起复述", "战术解说"):
             assert kw in text, f"{key} 缺少句法级 AI 腔判据：{kw}"
+
+
+def test_p62b_template_scene_opening_rules(loader):
+    """P62b（用户指出第 1 章前三段 AI 味）：模板化场景开场——无主体感官拼盘／静态道具逐一盘点／穿越验身模板——进四端。"""
+    for key in ("task.draft_continue", "task.draft_review",
+                "task.draft_deaify", "task.draft_flavor_scan"):
+        text = loader.get(key)
+        assert "模板化场景开场" in text, f"{key} 缺少模板化场景开场判据"
