@@ -119,6 +119,7 @@ _SCORE_ONLY: frozenset[str] = frozenset({
     "空泛副词",      # 程度副词是否过头，机器判不准
     "过渡套话",      # 路标词在对话里合法（SKIP_IN_QUOTE），旁白里只是信号
     "句长过匀",      # 短句排比（合法文风）句长也匀，只能靠均值门槛豁免，宁漏勿杀
+    "对白对称癖",    # 单发对白对仗合法，≥2 处只作密度信号，不定点改写
 })
 # 这些规则在**引号内**（人物对话/引文）不判：对话里的「不是…，是…」「轻轻地」是人物在说话，
 # 是自然汉语；只有旁白里的同款才是腔调。真实体检：一句正常对话因此被判 14.7/千字。
@@ -513,6 +514,51 @@ def _even_sentence_hits(text: str) -> list[FlavorHit]:
     return hits
 
 
+# B27：细纲/作者视角的工程指称漏进**角色对白**（如土著 NPC 说「原主的文书」）。
+# 魂穿主角在旁白/内心称「这具身体的原主」是合法网文用法，故**只查引号内**对白。
+_DIALOGUE_JARGON_RE = re.compile(r"原主")
+
+
+def _dialogue_jargon_hits(quoted_spans: list[tuple[int, int]], text: str) -> list[FlavorHit]:
+    hits: list[FlavorHit] = []
+    for a, b in quoted_spans:
+        seg = text[a:b]
+        for m in _DIALOGUE_JARGON_RE.finditer(seg):
+            s = max(seg.rfind("，", 0, m.start()), seg.rfind("。", 0, m.start()),
+                    seg.rfind("“", 0, m.start()), seg.rfind("「", 0, m.start())) + 1
+            e = min((p for p in (seg.find("，", m.end()), seg.find("。", m.end())) if p >= 0),
+                    default=len(seg))
+            start, end = a + s, a + e
+            hits.append(FlavorHit(
+                rule="对白工程指称", quote=text[start:end], start=start, end=end, weight=1.0,
+                analysis="角色对白冒出细纲/作者视角的工程指称「原主」——人物只该用其视角内的称呼",
+                fix=_generic_fix("角色对白里的工程指称（原主／正主）",
+                                 "改成该角色视角内的称呼（如「维恩家的」「那位少爷」）"),
+                score_only=False))
+    return hits
+
+
+# B28：引号内豁免「单发」否定对偶/对仗短句是为了不误杀正常口语；但同一章对白里
+# 对仗成癖（≥2 处）就是 AI 把写散文的毛病带进了台词。只报不改（score_only），防误伤。
+def _dialogue_parallel_hits(quoted_spans: list[tuple[int, int]], text: str) -> list[FlavorHit]:
+    pats = [pat for name, pat, *_ in _PATTERN_RULES if name in ("否定对偶", "否定对仗短句")]
+    found: list[tuple[int, int]] = []
+    for a, b in quoted_spans:
+        seg = text[a:b]
+        for pat in pats:
+            found.extend((a + m.start(), a + m.end()) for m in pat.finditer(seg))
+    if len(found) < 2:
+        return []
+    found.sort()
+    s0, e0 = found[0]
+    return [FlavorHit(
+        rule="对白对称癖", quote=text[s0:e0], start=s0, end=e0, weight=0.8,
+        analysis=f"对白中对称否定句式成癖（全章引号内 {len(found)} 处「不是A是B／没X也没Y」）——台词像写散文",
+        fix=_generic_fix("人物对白里连续堆叠对称否定句式",
+                         "单发澄清可留，其余改成自然口语、动作或直接删去对仗"),
+        score_only=True)]
+
+
 def detect(text: str) -> FlavorReport:
     """对全篇正文做确定性 AI 味检测，返回命中清单与每千字加权分数。"""
     text = text or ""
@@ -535,6 +581,8 @@ def detect(text: str) -> FlavorReport:
     hits.extend(_simile_hits(text))
     hits.extend(_repeat_hits(text))
     hits.extend(_even_sentence_hits(text))
+    hits.extend(_dialogue_jargon_hits(quoted, text))
+    hits.extend(_dialogue_parallel_hits(quoted, text))
     chars = len(text)
     total = sum(h.weight for h in hits)
     score = round(total / chars * 1000, 1) if chars else 0.0
@@ -554,7 +602,7 @@ LEGIT_SAMPLES: list[str] = [
 
 
 def rule_names() -> list[str]:
-    """当前生效的**全部规则名**（22 条）。
+    """当前生效的**全部规则名**（24 条）。
 
     经验库用它避免把新候选归纳成一条已存在的规则；测试也靠它守住「规则清单不漂移」。
     函数式规则的名称是硬编码的 `FlavorHit(rule=...)` 字面量，这里与代码同步维护。
@@ -562,6 +610,7 @@ def rule_names() -> list[str]:
     return [r[0] for r in _PATTERN_RULES] + [
         "短句金句化", "字数对不上", "字数元描述", "编号枚举",
         "短句独段", "比喻堆叠", "机械复读", "句长过匀", "段落复读",
+        "对白工程指称", "对白对称癖",
     ]
 
 

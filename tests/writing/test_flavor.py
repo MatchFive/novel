@@ -9,7 +9,8 @@ RULE_NAMES_EXPECTED = [
     "否定对偶", "否定对仗短句", "二元并置", "同构递进", "动作套话", "空泛副词", "弱化副词",
     "书面套词", "总结升华", "能力宣告", "过渡套话", "工程词泄漏", "格式残留",
     "短句金句化", "字数对不上", "字数元描述", "编号枚举",
-    "短句独段", "比喻堆叠", "机械复读", "句长过匀", "段落复读",
+    "短句独段", "比喻堆叠", "机械复读", "句长过匀", "段落复读", "对白工程指称",
+    "对白对称癖",
 ]
 
 # 每条规则一条自造样例（必命中该规则；允许顺带命中别的规则）
@@ -37,13 +38,15 @@ SAMPLES: dict[str, str] = {
     "段落复读": "他敲了敲门，等了许久无人应答。廊下的风冷得刺骨。他敲了敲门，等了许久无人应答。",
     "工程词泄漏": "按照细纲的安排，这里本该有个爽点，他却只觉得疲惫。",
     "格式残留": "他推开那扇门，看见桌上放着**一封没有署名的信**，信封已经泛黄。",
+    "对白工程指称": "“原主的文书压了两个月。”她说。",
+    "对白对称癖": "“不是我怕，是他欺人太甚。”他顿了顿，“没退，也没躲。”",
 }
 
 
 def test_constants():
     assert flavor.THRESHOLD == 6.0
     assert flavor.rule_names() == RULE_NAMES_EXPECTED
-    assert len(flavor._SCORE_ONLY) == 11
+    assert len(flavor._SCORE_ONLY) == 12
     assert len(flavor._SKIP_IN_QUOTE) == 6
     assert len(flavor.LEGIT_SAMPLES) == 5
 
@@ -85,7 +88,7 @@ def test_serious_true_with_actionable_hit():
 def test_legit_samples_never_hit_by_actionable_rules():
     # 误杀防线（附录 D.3）：可改写规则不命中任何合法样本
     actionable = set(flavor.rule_names()) - set(flavor._SCORE_ONLY)
-    assert len(actionable) == 11
+    assert len(actionable) == 12
     for sample in flavor.LEGIT_SAMPLES:
         report = flavor.detect(sample)
         bad = [h.rule for h in report.hits if h.rule in actionable]
@@ -102,6 +105,24 @@ def test_negative_parallel_short_clause_boundaries():
                "“我没说不认，也没认。”",
                "他没有拔剑，也没有退后一步。"):
         assert "否定对仗短句" not in {h.rule for h in flavor.detect(ok).hits}, ok
+
+
+def test_dialogue_jargon_yuanzhu_flagged_only_in_quotes():
+    """B27：角色对白冒出细纲用语「原主」→ 命中可改写；魂穿主角旁白/内心称「原主」不判。"""
+    bad = "“原主的文书压了两个月。”瑟洛薇站在他侧后，“没人来领。”"
+    hits = [h for h in flavor.detect(bad).hits if h.rule == "对白工程指称"]
+    assert hits and all(not h.score_only for h in hits)
+    ok = "陆沉舟低头看着这具年轻的身体，不知道原主还留下多少麻烦。"
+    assert "对白工程指称" not in {h.rule for h in flavor.detect(ok).hits}
+
+
+def test_dialogue_parallel_habit_needs_two_in_quotes():
+    """B28：对白单发「不是A，是B」/「没X，也没Y」不误杀；同章对白对仗成癖（≥2 处）点名。"""
+    single = "“我不是不想去，是去不了。”他把碗往桌上一放，“家里那摊子事你也看见了。”"
+    assert "对白对称癖" not in {h.rule for h in flavor.detect(single).hits}
+    habit = "“不是我怕，是他欺人太甚。”他顿了顿，“没退，也没躲。”"
+    hits = [h for h in flavor.detect(habit).hits if h.rule == "对白对称癖"]
+    assert hits and all(h.score_only for h in hits)
 
 
 def test_skip_in_quote_rules():

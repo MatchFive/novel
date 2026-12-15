@@ -163,6 +163,21 @@ def test_b26_flavor_scan_comma_parallel_example(loader):
     assert "没拔，也没松" in text
 
 
+def test_b27_no_outline_jargon_in_dialogue(loader):
+    """B27：细纲工程指称（「原主」「正主」）不得搬进角色对白——写作与审核两端约束。"""
+    cont = loader.get("task.draft_continue")
+    rev = loader.get("task.draft_review")
+    assert "原主" in cont and "对白" in cont
+    assert "原主" in rev
+
+
+def test_b28_flavor_scan_covers_dialogue_stiffness(loader):
+    """B28：前置味检不再一刀切跳过对白——正常口语不报，对白装腔对仗/排比/翻译腔必报。"""
+    text = loader.get("task.draft_flavor_scan")
+    assert "不报对话内的人物口语" not in text
+    assert "对白装腔" in text
+
+
 def test_p63_narrative_contract_and_style_sample(loader):
     """P63：生成端正向叙事契约（聚焦/叙述者不越权/内心留毛边）；去掉误导性的「先写感官细节」。"""
     text = loader.get("task.draft_continue")
