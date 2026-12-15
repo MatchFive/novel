@@ -699,7 +699,8 @@ def build_draft_context(store: ProjectStore, chapter_doc: ChapterDoc, plot: dict
     task_text = loader.render(
         "task.draft_continue",
         chapter_seq=str(getattr(chapter_doc, "seq", None) or meta.get("seq") or "?"),
-        style_guide=project_style_body(store), generation_profile="",
+        style_guide=project_style_body(store),
+        generation_profile="",
         arc_outline="", chapter_objective="", pov_character="", remaining_beats="",
         retrieved_entries="", cast_cards="", pov_memories="", knowledge_state="",
         related_events="", open_promises="", rolling_summary="", recent_draft="",
@@ -724,7 +725,8 @@ def build_draft_context(store: ProjectStore, chapter_doc: ChapterDoc, plot: dict
     kept.append(("task", task_block))
 
     # P57：style_sample 非空 → user 内容首部插样本块；空 → 字节级不变（_fmt 空内容返 "" 被过滤）
-    sample_block = _fmt("【文风样本】", project_style_sample(store))
+    # P63b：生成端样本截断至 2000 字并附一句模仿口径，避免长样本稀释叙事契约。
+    sample_block = _fmt("【文风样本】", _draft_style_sample_block(store))
     # 最终组装:core 必须在内(seed 320-323 修复:core 只参与预算计算会让细纲根本没注入)
     user = "\n\n".join(t for t in ([sample_block] + [t for _, t in core] + [t for _, t in kept]) if t)
     materials = {
@@ -809,6 +811,19 @@ def build_rewrite_beat_vars(materials: dict, beat_text: str, prev_text: str,
 #: P57：style_sample 单文件上限（字符数）。超出截头并注明——样本是文风锚不是语料库，
 #: 不允许多吃提示词预算。
 STYLE_SAMPLE_MAX_CHARS = 20000
+
+#: P63b：draft_continue 生成端注入的样本上限（比 deaify 更紧，只取一小段做句感锚）。
+DRAFT_STYLE_SAMPLE_MAX_CHARS = 2000
+
+
+def _draft_style_sample_block(store: ProjectStore) -> str:
+    """draft_continue 的文风样本正文（截断至 2000 字 + 模仿口径；无样本 → 空串）。"""
+    sample = project_style_sample(store)
+    if not sample:
+        return ""
+    if len(sample) > DRAFT_STYLE_SAMPLE_MAX_CHARS:
+        sample = sample[:DRAFT_STYLE_SAMPLE_MAX_CHARS] + "\n…[截断]…"
+    return "模仿其叙述口吻、句感与对白节奏，不抄情节与设定。\n" + sample
 
 
 def project_style_sample(store: ProjectStore) -> str:

@@ -155,3 +155,11 @@ def test_p62b_template_scene_opening_rules(loader):
                 "task.draft_deaify", "task.draft_flavor_scan"):
         text = loader.get(key)
         assert "模板化场景开场" in text, f"{key} 缺少模板化场景开场判据"
+
+
+def test_p63_narrative_contract_and_style_sample(loader):
+    """P63：生成端正向叙事契约（聚焦/叙述者不越权/内心留毛边）；去掉误导性的「先写感官细节」。"""
+    text = loader.get("task.draft_continue")
+    for kw in ("叙事契约", "聚焦", "叙述者不越权"):
+        assert kw in text, f"draft_continue 缺少 {kw}"
+    assert "进场先落在具体动作或感官细节上" not in text

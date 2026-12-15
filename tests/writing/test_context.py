@@ -657,3 +657,21 @@ def test_craft_skills_disabled_not_injected(store, tmp_path):
                                      prev_tail="", selected=_selected(),
                                      target_beat="双方拔刀厮杀", skills_dir=user_dir)
     assert "【写作技巧" not in dc.user
+
+
+def test_draft_context_injects_style_sample_capped(store):
+    """P63b：.harness/style_sample.txt 注入 draft_continue；无文件时不出现空样本头；超长截断到 2000 字。"""
+    base = {"prev_tail": "", "selected": _selected(), "target_beat": "甲上山拜师"}
+    dc_empty = context.build_draft_context(store, _chapter_doc(), _plot(), BEATS, **base)
+    assert "【文风样本" not in dc_empty.user
+    assert "{{style_sample}}" not in dc_empty.user
+
+    sample_path = store.root / ".harness" / "style_sample.txt"
+    sample_path.write_text("甲蹲在门槛上，把半块饼掰成三份。", encoding="utf-8")
+    dc = context.build_draft_context(store, _chapter_doc(), _plot(), BEATS, **base)
+    assert "【文风样本】" in dc.user and "模仿其叙述口吻" in dc.user
+    assert "甲蹲在门槛上，把半块饼掰成三份。" in dc.user
+
+    sample_path.write_text("样" * 2500, encoding="utf-8")
+    dc_long = context.build_draft_context(store, _chapter_doc(), _plot(), BEATS, **base)
+    assert "样" * 2000 in dc_long.user and "样" * 2001 not in dc_long.user
