@@ -161,6 +161,47 @@ async def test_fix_rejects_doubled_or_unbalanced_quotes(tmp_path):
         assert info.path
 
 
+async def test_fix_rejects_nested_outer_quotes(tmp_path):
+    """B29：补丁把整段叙述与多人对白包进一层双引号（深度 >1），即使无相邻叠引号、
+    左右引号总数相等，也属中文正文非法嵌套 → 拒绝写盘、保持 pending。"""
+    quoted_body = '甲收刀：“夜风吹过山寨。”乙点头。'
+    info, store, mem, issues = _project(tmp_path, chapters=1)
+    store.write_chapter(ChapterDoc(seq=1, meta={"seq": 1, "title": "第1章",
+                                              "status": "done"}, body=quoted_body))
+    issue = issues.add("check", "动机过薄", "补充动作与对白",
+                       "“夜风吹过山寨。”", chapter=1)
+    bad = '“夜风吹过山寨。甲拔刀。“你留下？”乙问，“不走了。”甲点头。”'
+    llm = FakeLLM([fix_payload(bad)])
+    text = await fix_issue(store=store, mem=mem, llm=llm, prompts=prompts_for(store.root),
+                           settings=make_settings(), issue=issue,
+                           ui=_ui()[0], confirm=False)
+    assert "引号" in text and "保持 pending" in text
+    assert store.read_chapter(1).body == quoted_body
+    assert len(llm.calls) == 1
+    assert info.path
+
+
+async def test_fix_uses_writing_provider_routing(tmp_path):
+    """B29：配置 writing_provider 时，consistency_fix 产出正文补丁，必须与正文写作同路，
+    不得留在 MiniMax 门面（思考吃光 2048 max_tokens 导致「无产出」+ 机器腔补丁）。"""
+    from harness.config import ProviderConfig
+    _info, store, mem, issues = _project(tmp_path)
+    settings = make_settings()
+    settings.providers["ds"] = ProviderConfig(
+        base_url="https://ds.test", api_key="k",
+        lite="ds-lite", standard="ds-std", pro="ds-pro")
+    settings.writing_provider = "ds"
+    issue = issues.add("audit", "时间锚点错位", "第 1 章提到黎明但发生在夜里",
+                       QUOTE, chapter=1)
+    llm = FakeLLM([fix_payload(), extract_payload()])
+
+    text = await fix_issue(store=store, mem=mem, llm=llm, prompts=prompts_for(store.root),
+                           settings=settings, issue=issue, ui=_ui()[0], confirm=False)
+
+    assert text.startswith("已修改第1章")
+    assert llm.calls[0]["model"] == "ds-std"
+
+
 async def test_fix_quote_not_found_stays_pending(tmp_path):
     """quote 定位不到 → 如实说明 + issue 保持 pending；零 LLM 调用、零写盘。"""
     _info, store, mem, issues = _project(tmp_path)

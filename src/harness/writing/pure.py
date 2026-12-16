@@ -504,6 +504,7 @@ WRITING_PROVIDER_TASKS: frozenset[str] = frozenset({
     "task.draft_deaify",
     "task.draft_deaify_edits",
     "task.check_fix_chapter",
+    "task.consistency_fix",  # B29：定点补丁产出正文，须与正文同模型（MiniMax 2048 思考饥饿实锤）
     "task.chapter_beats",
     "task.auto_character_create",
     "task.auto_character_cast",

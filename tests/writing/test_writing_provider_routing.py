@@ -29,7 +29,8 @@ class TestWritingProviderTasks:
             "task.draft_deaify", "task.draft_deaify_edits", "task.check_fix_chapter",
             "task.chapter_beats",  # P57 增补：拆细纲与正文同模型（用户拍板）
             "task.auto_character_create", "task.auto_character_cast",  # P57 增补：M4 pro 三连败实锤
-            "task.draft_review"})  # P58：MiniMax-M3 非流式审核 19k 字提示词 600s 超时实锤，随正文走 writing_provider
+            "task.draft_review",  # P58：MiniMax-M3 非流式审核 19k 字提示词 600s 超时实锤，随正文走 writing_provider
+            "task.consistency_fix"})  # B29：定点补丁直接改写正文，留在 MiniMax 会思考饥饿（2048 无产出）+ 机器腔自伤
 
     def test_review_and_scan_not_in_set(self):
         from harness.writing.pure import WRITING_PROVIDER_TASKS

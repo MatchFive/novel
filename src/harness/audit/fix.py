@@ -42,7 +42,7 @@ from harness.store.frontmatter import FileFormatError, split_document
 from harness.store.project import ChapterDoc, ProjectStore
 from harness.text import locate_quote
 from harness.tools.modify import _unified_diff
-from harness.writing.pure import WRITING_ROUTING
+from harness.writing.pure import WRITING_ROUTING, resolve_task_model
 
 __all__ = ["fix_issue"]
 
@@ -269,8 +269,9 @@ _DOUBLED_QUOTES = ("““", "””", "「「", "」」", "『『", "』』", "
 
 def _quote_defect(orig_body: str, new_body: str, replacement: str) -> str | None:
     """replacement / new_body 的确定性引号校验；无缺陷返回 None。"""
+    del replacement
     for pat in _DOUBLED_QUOTES:
-        if pat in replacement and pat not in orig_body:
+        if new_body.count(pat) > orig_body.count(pat):
             return f"补丁引入叠引号 {pat!r}"
     for left, right in (("“", "”"), ("「", "」")):
         if orig_body.count(left) != orig_body.count(right):
@@ -281,6 +282,9 @@ def _quote_defect(orig_body: str, new_body: str, replacement: str) -> str | None
         for ch in new_body:
             if ch == left:
                 depth += 1
+                # 中文嵌套引语用单引号‘’，双引号深度 >1 即整段外包引号混入多人对白（B29）
+                if depth > 1:
+                    return f"补丁导致引号 {left}{right} 嵌套过深（疑似整段外包引号）"
             elif ch == right:
                 depth -= 1
                 if depth < 0:
@@ -321,7 +325,7 @@ async def fix_issue(*, store: ProjectStore, mem, llm, prompts: PromptLoader, set
                             context=context)
     provider = llm.provider
     tier, temp, mt = WRITING_ROUTING["task.consistency_fix"]
-    model = getattr(provider, tier, None) or provider.standard
+    model = resolve_task_model(settings, provider, "task.consistency_fix", tier)
 
     # 惰性 import 同 _extract_replacement：顶层 import 易与 tools 包成环
     from harness.tools.base import complete_structured
