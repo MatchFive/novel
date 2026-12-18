@@ -336,9 +336,9 @@ async def test_blocking_beat_rewrite_then_deaify(tmp_path):
             which = state["draft"]
             state["draft"] += 1
             return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
-        if "【被点名的片段】" in prompt:                     # deaify 定点：12 条全落地
+        if "<<<EDIT_1>>>" in prompt:                     # Spot-Fix 2.0：合并区间替换
             state["edits"] += 1
-            edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
+            edits = [{"index": 1, "replacement": "天光大亮。" * 12 + "他抬头看了一眼天色，把火把凑近了些，沿着山道继续往前走，风从北坡吹下来，远处传来几声犬吠，天色也彻底放晴了。"}]
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
         if "你是小说记忆整理员" in prompt:                      # 记忆提取（初写/revise/deaify 后各一次）
             return EXTRACT_OK, U(2, 3)
@@ -378,7 +378,7 @@ async def test_blocking_beat_rewrite_then_deaify(tmp_path):
     # 调用结构：草稿 stream×2 + 按拍重写 stream×1 + 初审/复审流式×2 + 定点去味零 stream 兜底
     assert sum(1 for b in calls if b.get("stream")) == 5
     assert sum(1 for b in calls
-               if not b.get("stream") and "【被点名的片段】" in b["messages"][-1]["content"]) \
+               if not b.get("stream") and "<<<EDIT_1>>>" in b["messages"][-1]["content"]) \
         == state["edits"] >= 1
 
 
@@ -481,9 +481,13 @@ async def test_flavor_reproducible(tmp_path):
     store = build_store(tmp_path, [chapter(1, "题一", [beat("一之起"), beat("一之承")])])
     beat1 = "甲深吸一口气，沿着山道往前走，天色一点点暗下来。" * 4 + FLAVOR_UNITS
     beat2 = "乙在河边生起火，把湿透的衣角凑近火苗。" * 4
-    CLEAN_REPL = ["天光大亮。", "晨光透林。", "鸟叫又起。", "风过谷口。", "云影移山。",
-                  "溪水涨了一寸。", "火光跳了跳。", "远处狗吠。", "尘土落定。", "日头偏西。",
-                  "草叶响动。", "雾气散开。", "脚步放慢。"]
+    CLEAN_SPAN = (
+        "甲深吸一口气，沿着山道往前走，天色一点点暗下来。天光大亮。风停了。"
+        "他抬头看了一眼天色，把火把凑近了些。前面还有半里山路，风从北坡吹下来，带着露水的凉气。"
+        "他放慢脚步，听了听。林子里很静。脚下的碎石咯吱作响。远处有犬吠此起彼伏，一声接着一声。"
+        "他抬头看了看天色，把火把换到左手。山道在这里拐了个弯，前面是一片茂密的竹林。"
+        "竹叶上挂着夜露，风一吹就簌簌地往下掉，打湿了鞋尖。他加快脚步，天色也彻底放晴了。"
+    )
 
     def router(body):
         prompt = body["messages"][-1]["content"]
@@ -495,9 +499,8 @@ async def test_flavor_reproducible(tmp_path):
             return SELECT_OK, U(1, 2)
         if "【待审正文】" in prompt:
             return REVIEW_PASS, U(3, 4)
-        if "【被点名的片段】" in prompt:                     # pass 路径去味：13 个定点目标全落地
-            edits = [{"index": i, "replacement": CLEAN_REPL[i - 1]}
-                     for i in range(1, 14)]
+        if "<<<EDIT_1>>>" in prompt:                     # Spot-Fix 2.0：合并大区间替换
+            edits = [{"index": 1, "replacement": CLEAN_SPAN}]
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
         if "你是小说记忆整理员" in prompt:                      # 记忆提取（初写 + deaify 后各一次）
             return EXTRACT_OK, U(2, 3)

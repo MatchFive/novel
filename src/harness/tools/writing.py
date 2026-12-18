@@ -740,6 +740,8 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
     # 并入 ⑥ 定点名单（与审核 ai_flavor 引文同路：deaify 内部 locate_quote 定位
     # 回正文，定位不到即弃）。调用失败不阻断（如实注记）。
     scan_quotes: list[str] = []
+    structural_quotes: list[str] = []
+    preserve_quotes: list[str] = []
     if revise_mod is not None:
         tier, temp, mt = WRITING_ROUTING["task.draft_flavor_scan"]
         fprompt = prompts.render("task.draft_flavor_scan", chapter_content=body)
@@ -753,10 +755,19 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
         else:
             for it in (sdata.get("issues") or []):
                 q = str((it or {}).get("quote") or "").strip()
-                if q and q in body and q not in scan_quotes:
-                    scan_quotes.append(q)
-            if scan_quotes:
-                notes.append(f"味检点名 {len(scan_quotes)} 处")
+                if q and q in body:
+                    if (it or {}).get("kind") == "structure":
+                        if q not in structural_quotes:
+                            structural_quotes.append(q)
+                    elif q not in scan_quotes:
+                        scan_quotes.append(q)
+            for pq in (sdata.get("preserve_quotes") or []):
+                pq = str(pq or "").strip()
+                if pq and pq in body and pq not in preserve_quotes:
+                    preserve_quotes.append(pq)
+            if scan_quotes or structural_quotes:
+                notes.append(f"味检点名 {len(scan_quotes) + len(structural_quotes)} 处"
+                             f"（结构 {len(structural_quotes)} 处）")
 
     # ---------------- ⑥ deaify 调用点：pass / revise 两路径统一执行 ----------------
     # seed 状态图 deaify 对每章都跑（审核通过的章照样去味）；触发判定（report.serious）
@@ -772,7 +783,8 @@ async def _write_one_chapter(store: ProjectStore, llm: OpenAICompatClient, provi
         flavor_quotes += [q for q in scan_quotes if q not in flavor_quotes]
         deaified = await revise_mod.deaify_if_needed(
             store=store, llm=llm, prompts=prompts, emit=emit, doc=doc, report=report,
-            flavor_quotes=flavor_quotes, meter=meter,
+            flavor_quotes=flavor_quotes, structural_quotes=structural_quotes,
+            preserve_quotes=preserve_quotes, settings=settings, meter=meter,
             max_words=length_cap(target))   # N2：去味采纳不得把正文吹过章长硬顶
         if deaified:
             body = doc.body                    # M-7：deaify 原地改写——末行/返回值用新正文

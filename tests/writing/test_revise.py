@@ -45,6 +45,9 @@ _MIDDLES = ["明亮", "晃眼", "刺眼", "灼目", "白炽", "耀眼",
             "晃荡", "雪亮", "眩目", "烁金", "煌煌", "烨烨"]
 UNITS = [f"那么{m}，那么刺眼。" for m in _MIDDLES]
 FLAVOR_BODY = FILLER + "".join(UNITS)
+CLEAN_SPAN = ("天光大亮。风停了。他抬头看了一眼天色，把火把凑近了些。"
+              "前面还有半里山路，风从北坡吹下来，带着露水的凉气。他放慢脚步，听了听。林子里很静。"
+              "脚下的碎石咯吱作响。远处有犬吠此起彼伏，一声接着一声，他不由得加快了脚步，天色也彻底放晴了。")
 
 
 def make_settings():
@@ -374,23 +377,22 @@ def test_splice_edits_normalizes_boundary_punct():
 # ---------------------------------------------------------------- deaify 两阶段
 
 async def test_deaify_targeted_drops_overlong_and_keeps_better(store, make_llm):
-    """定点轮：>1.8×+40 的过长 replacement 被丢弃；逐轮 detect 择优——分数反升的回滚。"""
+    """Spot-Fix 2.0：合并区间合计字数超 [-12%, +8%] 预算的 replacement 被拒；分数反升回滚。"""
     assert detect(FLAVOR_BODY).serious
-    overlong = "晃" * 100
+    overlong = "晃" * 200
+    # 108 字的 12 连并置合并为 EDIT_1，超预算替换直接拒收
     edits_calls = {"n": 0}
 
     def router(body):
         prompt = body["messages"][-1]["content"]
         if body.get("stream"):
-            raise AssertionError("分数已收敛，不应走整章兜底")
-        if "【被点名的片段】" in prompt:
+            raise AssertionError("Spot-Fix 2.0 已废除整章流式兜底")
+        if "<<<EDIT_1>>>" in prompt:
             edits_calls["n"] += 1
             if edits_calls["n"] == 1:
-                edits = ([{"index": i, "replacement": "天光大亮。"} for i in range(1, 12)]
-                         + [{"index": 12, "replacement": overlong}])
-            else:  # 第 2 轮：把仅剩 1 处改出 2 处「那么…那么…」→ 分数反升
-                edits = [{"index": 1,
-                          "replacement": "那么晃，那么白煞煞，那么刺眼，那么晃眼。"}]
+                edits = [{"index": 1, "replacement": overlong}]
+            else:  # 第 2 轮：改出「那么…那么…」→ 分数反升
+                edits = [{"index": 1, "replacement": "那么晃，那么白煞煞，那么刺眼，那么晃眼。"}]
             return json.dumps({"edits": edits}, ensure_ascii=False)
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
@@ -399,33 +401,25 @@ async def test_deaify_targeted_drops_overlong_and_keeps_better(store, make_llm):
     changed = await revise.deaify_if_needed(
         store=store, llm=llm, prompts=PromptLoader(home_dir=store.root),
         emit=lambda k, p: None, doc=doc, report=detect(FLAVOR_BODY))
-    assert changed is True
-    assert overlong not in doc.body                  # 过长改写被丢弃
-    assert doc.body.count("天光大亮。") == 11       # 11 条落地
-    assert doc.body.count(UNITS[11]) == 1            # 第 12 处原样保留（回滚轮未生效）
-    assert edits_calls["n"] == 2                     # 择优复检跑了第 2 轮
+    assert changed is False and doc.body == FLAVOR_BODY  # 两轮均拒收，区间外与原文不动
     assert sum(1 for b in calls if b.get("stream")) == 0
 
 
 async def test_deaify_max_tokens_floor_scales_with_input(store, make_llm):
-    """P46 纪律补齐（P46-M1 去味两档）：deaify 定点（路由 4096）与整章兜底（8192）
-    的 max_tokens 都按 resolve_max_tokens 兜底——思考型模型思考与正文同吃预算，
-    固定额度必饿死（finish=length 空产出 → 定点零落地/兜底白跑）。"""
+    """P46 纪律：Spot-Fix 2.0 定点调用的 max_tokens 按 resolve_max_tokens 兜底（含标记全文）。"""
     from harness.llm.policy import resolve_max_tokens
 
-    body = _filler(130) + "".join(UNITS) * 8  # ~5000 字且 serious：兜底 prompt > 4096 → 地板 > 8192
+    body = _filler(130) + "".join(UNITS) * 8  # ~5000 字且 serious
     assert detect(body).serious
     seen = {}
 
     def router(req_body):
         prompt = req_body["messages"][-1]["content"]
         if req_body.get("stream"):
-            assert "【待改正文】" in prompt
-            seen["whole"] = (req_body["max_tokens"], len(prompt))
-            return {"chunks": ["改"]}              # 短稿被 <70% 拒收——只验 max_tokens
-        if "【被点名的片段】" in prompt:
+            raise AssertionError("不应再走整章流式兜底")
+        if "<<<EDIT_1>>>" in prompt:
             seen["edits"] = (req_body["max_tokens"], len(prompt))
-            return json.dumps({"edits": []}, ensure_ascii=False)   # 零落地 → 进兜底
+            return json.dumps({"edits": []}, ensure_ascii=False)
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, _calls = make_llm(router)
@@ -435,8 +429,6 @@ async def test_deaify_max_tokens_floor_scales_with_input(store, make_llm):
         emit=lambda k, p: None, doc=doc, report=detect(body))
     mt, plen = seen["edits"]
     assert mt == max(4096, resolve_max_tokens(plen)) and mt > 4096
-    mt, plen = seen["whole"]
-    assert mt == max(8192, resolve_max_tokens(plen)) and mt > 8192
 
 
 async def test_deaify_scan_quote_edit_tolerates_tiny_score_noise(store, make_llm):
@@ -452,7 +444,7 @@ async def test_deaify_scan_quote_edit_tolerates_tiny_score_noise(store, make_llm
         prompt = req_body["messages"][-1]["content"]
         if req_body.get("stream"):
             raise AssertionError("不 serious 且定点已落地，不应走整章兜底")
-        if "【被点名的片段】" in prompt:
+        if "<<<EDIT_1>>>" in prompt:
             calls_n["n"] += 1
             if calls_n["n"] == 1:
                 edits = [{"index": 1, "replacement": "他的眼眶红了。那么亮，那么刺眼。"}]
@@ -472,18 +464,15 @@ async def test_deaify_scan_quote_edit_tolerates_tiny_score_noise(store, make_llm
     assert detect(doc.body).score - rep.score <= 0.2   # 微噪声在容差内
 
 
-async def test_deaify_whole_fallback_and_worse_score_rejected(store, make_llm):
-    """定点零落地（edits 全被丢弃）→ 整章兜底；兜底稿分数反升 → 拒绝，doc.body 不动。"""
-    worse = "不是结束，而是开始。" * 30               # 30 处否定对偶，分数远超原文
-
+async def test_deaify_never_calls_whole_chapter_fallback(store, make_llm):
+    """Spot-Fix 2.0：定点零落地（超预算全丢）→ 保留原稿，绝不触发整章重写兜底。"""
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if body.get("stream"):
-            assert "【待改正文】" in prompt
-            return {"chunks": [worse]}
-        if "【被点名的片段】" in prompt:
+        if body.get("stream") or "【待改正文】" in prompt:
+            raise AssertionError("整章重写兜底已废除，不应发起流式调用")
+        if "<<<EDIT_1>>>" in prompt:
             return json.dumps({"edits": [{"index": 1, "replacement": "晃" * 100}]},
-                              ensure_ascii=False)     # 过长全丢 → 零落地
+                              ensure_ascii=False)
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, calls = make_llm(router)
@@ -492,20 +481,21 @@ async def test_deaify_whole_fallback_and_worse_score_rejected(store, make_llm):
         store=store, llm=llm, prompts=PromptLoader(home_dir=store.root),
         emit=lambda k, p: None, doc=doc, report=detect(FLAVOR_BODY))
     assert changed is False and doc.body == FLAVOR_BODY
-    assert sum(1 for b in calls if b.get("stream")) == 1   # 兜底跑了但被择优拒绝
+    assert sum(1 for b in calls if b.get("stream")) == 0
 
 
-async def test_deaify_whole_fallback_accepted_and_spans_dropped(store, make_llm):
-    """兜底稿更优 → 采用：原地改 doc.body、逐拍区间作废（持久化归 writing.py）。"""
-    clean = FILLER + "天光大亮。"
+async def test_deaify_spotfix_accepted_keeps_unmarked_bytes_and_drops_spans(store, make_llm):
+    """区间定点稿更优 → 采用：区间外逐字节保留、原地改 doc.body、逐拍区间作废。"""
+    clean_span = CLEAN_SPAN
+    assert len(clean_span) >= len("".join(UNITS)) * 0.88
 
     def router(body):
         prompt = body["messages"][-1]["content"]
         if body.get("stream"):
-            assert "【待改正文】" in prompt
-            return {"chunks": [clean]}
-        if "【被点名的片段】" in prompt:
-            return json.dumps({"edits": []}, ensure_ascii=False)
+            raise AssertionError("不应走整章兜底")
+        if "<<<EDIT_1>>>" in prompt:
+            return json.dumps({"edits": [{"index": 1, "replacement": clean_span}]},
+                              ensure_ascii=False)
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, _calls = make_llm(router)
@@ -514,31 +504,27 @@ async def test_deaify_whole_fallback_accepted_and_spans_dropped(store, make_llm)
     changed = await revise.deaify_if_needed(
         store=store, llm=llm, prompts=PromptLoader(home_dir=store.root),
         emit=lambda k, p: None, doc=doc, report=detect(FLAVOR_BODY))
-    assert changed is True and doc.body == clean
+    assert changed is True
+    assert doc.body == FILLER + clean_span
     assert "beat_spans" not in doc.meta
 
 
-async def test_deaify_whole_fallback_over_cap_rejected(store, make_llm):
-    """N2：整章去味兜底稿分数更优但**把正文吹过章长硬顶** → 拒收保留上一版。
-
-    否则 ⑦ 终检 over_length 判死：写作+压缩+去味全白烧，重跑同样 lottery 可复发。
-    采纳判据在「分数不劣化」之外补 ``count_words ≤ max_words``（writing.py 传
-    length_cap(target)）。
-    """
+async def test_deaify_spotfix_over_cap_rejected(store, make_llm):
+    """N2：区间定点稿分数更优但把正文吹过章长硬顶 max_words → 拒收保留上一版。"""
     from harness.text import count_words
 
-    clean_long = FILLER + "天光大亮。" * 30      # 分数远优于原稿，但比原稿长
-    cap = count_words(FLAVOR_BODY)              # 原稿正好压在硬顶上
-    assert count_words(clean_long) > cap
+    # 108 → 112 字（区间 +3.7% 在预算内，但整章 +4 字超过 max_words）
+    clean_long = ("天光一点点亮起来，照见脚边的碎石。他抬头看了一眼天色，把火把凑近了些。"
+                  "前面还有半里山路，风从北坡吹下来，带着露水的凉气，和泥土的腥味。")
+    cap = count_words(FLAVOR_BODY)
 
     def router(body):
         prompt = body["messages"][-1]["content"]
         if body.get("stream"):
-            assert "【待改正文】" in prompt
-            return {"chunks": [clean_long]}
-        if "【被点名的片段】" in prompt:
-            return json.dumps({"edits": [{"index": 1, "replacement": "晃" * 100}]},
-                              ensure_ascii=False)     # 过长全丢 → 零落地 → 兜底
+            raise AssertionError("不应走整章兜底")
+        if "<<<EDIT_1>>>" in prompt:
+            return json.dumps({"edits": [{"index": 1, "replacement": clean_long}]},
+                              ensure_ascii=False)
         raise AssertionError(f"路由不到：{prompt[:60]}…")
 
     llm, calls = make_llm(router)
@@ -548,7 +534,7 @@ async def test_deaify_whole_fallback_over_cap_rejected(store, make_llm):
         emit=lambda k, p: None, doc=doc, report=detect(FLAVOR_BODY),
         max_words=cap)
     assert changed is False and doc.body == FLAVOR_BODY
-    assert sum(1 for b in calls if b.get("stream")) == 1   # 兜底跑了但被硬顶判据拒收
+    assert sum(1 for b in calls if b.get("stream")) == 0
 
 
 async def test_deaify_review_ai_flavor_triggers_without_serious(store, make_llm):
@@ -561,7 +547,7 @@ async def test_deaify_review_ai_flavor_triggers_without_serious(store, make_llm)
     """
     def router(body):
         prompt = body["messages"][-1]["content"]
-        if "【被点名的片段】" in prompt:
+        if "<<<EDIT_1>>>" in prompt:
             # 注意：本文件**没有** U()（它在 tests/tools/test_writing.py）→ 别用
             return json.dumps({"edits": [{"index": 1, "original": QUOTE,
                                           "replacement": "他的眼眶忽然觉得发热，视线模糊了一瞬。"}]},
@@ -677,8 +663,8 @@ async def test_deaify_usage_accumulated(store, make_llm):
         prompt = body["messages"][-1]["content"]
         if body.get("stream"):
             raise AssertionError("定点落地后不应走整章兜底")
-        if "【被点名的片段】" in prompt:
-            edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
+        if "<<<EDIT_1>>>" in prompt:
+            edits = [{"index": 1, "replacement": CLEAN_SPAN}]
             return (json.dumps({"edits": edits}, ensure_ascii=False),
                     {"prompt_tokens": 2, "completion_tokens": 3})
         raise AssertionError(f"路由不到：{prompt[:60]}…")
@@ -689,8 +675,8 @@ async def test_deaify_usage_accumulated(store, make_llm):
         store=store, llm=llm, prompts=PromptLoader(home_dir=store.root),
         emit=lambda k, p: None, doc=doc, report=detect(FLAVOR_BODY), meter=meter)
     assert changed is True
-    assert sum(1 for b in calls if b.get("stream")) == 0   # 只跑定点一轮
-    assert meter.total == CompletionUsage(prompt_tokens=2, completion_tokens=3)
+    assert sum(1 for b in calls if b.get("stream")) == 0   # 只跑定点两轮
+    assert meter.total == CompletionUsage(prompt_tokens=4, completion_tokens=6)
 
 
 # ---------------------------------------------------------------- P45 超长拍重写助手

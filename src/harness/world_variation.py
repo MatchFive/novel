@@ -232,17 +232,16 @@ def collect_used(library_root: Path, except_root: Path | None = None
 
 # ------------------------------------------------------------------ LLM 两步
 
-def pick_judge_config(settings: Settings) -> ProviderConfig | None:
-    """评审 provider：本地无 routing.judge_provider 配置项 → `providers` 里第一个
-    ≠ default_provider 的；一个都没有 → None（走确定性兜底）。
+def pick_judge_config(settings: Settings, *, exclude: str = "") -> ProviderConfig | None:
+    """评审 provider：`providers` 里第一个 ≠ `exclude or default_provider` 的；无则 None。
 
     「另一个 Provider 当评审」是针对**同源偏见**的：同一个模型既写又评，它的题材惯性会自我确认。
+    P62-P0：``exclude`` 供去味裁判传入 ``settings.writing_provider``，避免写作模型自评。
     """
-
     providers = getattr(settings, "providers", None) or {}
-    default = str(getattr(settings, "default_provider", "") or "")
+    skip = exclude or str(getattr(settings, "default_provider", "") or "")
     for name, cfg in providers.items():
-        if name != default and isinstance(cfg, ProviderConfig):
+        if name != skip and isinstance(cfg, ProviderConfig):
             return cfg
     return None
 

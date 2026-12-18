@@ -878,3 +878,8 @@ def build_deaify_edits_vars(targets_brief: str, *, marked_text: str = "",
         "marked_text": marked_text or "",
         "instruction": (instruction or "").strip() or _DEFAULT_SURFACE_INSTRUCTION,
     }
+
+
+def build_deslop_judge_vars(*, text_a: str, text_b: str, cast_cards: str = "") -> dict:
+    """task.deslop_judge 变量组装：去名片段一/片段二 + 角色卡（人设与知识边界基准）。"""
+    return {"cast_cards": cast_cards or "", "text_a": text_a or "", "text_b": text_b or ""}

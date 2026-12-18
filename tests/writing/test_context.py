@@ -31,7 +31,7 @@ REVISE_VARS = {"issues", "flavor_hits", "outline", "world_entries", "cast_cards"
                "pov_memories", "knowledge_state", "draft"}
 REWRITE_BEAT_VARS = {"outline", "prev_text", "beat_text", "next_text", "issues"}
 DEAIFY_VARS = {"style_guide", "style_sample", "flavor_hits", "draft"}
-DEAIFY_EDITS_VARS = {"style_guide", "style_sample", "targets"}
+DEAIFY_EDITS_VARS = {"style_guide", "style_sample", "targets", "marked_text", "instruction"}
 
 BEATS = [
     {"pov": "甲", "location": "山门", "event": "甲上山拜师"},

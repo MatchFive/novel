@@ -112,6 +112,34 @@ def locate_quote(text: str, quote: str) -> tuple[int, int] | None:
     return index[pos], index[pos + len(folded_quote) - 1] + 1
 
 
+_DOUBLED_QUOTES = ("““", "””", "「「", "」」", "『『", "』』", "“「", "「“")
+
+
+def quote_defect(orig_body: str, new_body: str, replacement: str = "") -> str | None:
+    """补丁 / 新区间的确定性引号校验；无缺陷返回 None（供 audit.fix 与 writing.deslop 共用）。"""
+    del replacement
+    for pat in _DOUBLED_QUOTES:
+        if new_body.count(pat) > orig_body.count(pat):
+            return f"补丁引入叠引号 {pat!r}"
+    for left, right in (("“", "”"), ("「", "」")):
+        if orig_body.count(left) != orig_body.count(right):
+            continue    # 原章本就未配对的不因本次补丁额外卡死
+        if new_body.count(left) != new_body.count(right):
+            return f"补丁导致引号 {left}{right} 数量不配对"
+        depth = 0
+        for ch in new_body:
+            if ch == left:
+                depth += 1
+                # 中文嵌套引语用单引号‘’，双引号深度 >1 即整段外包引号混入多人对白（B29）
+                if depth > 1:
+                    return f"补丁导致引号 {left}{right} 嵌套过深（疑似整段外包引号）"
+            elif ch == right:
+                depth -= 1
+                if depth < 0:
+                    return f"补丁导致引号 {left}{right} 闭合顺序错乱"
+    return None
+
+
 def as_text(value, sep: str = "\n") -> str | None:
     """把 LLM 返回值压成可写入文本列的字符串。
 

@@ -36,15 +36,26 @@ from harness.tools.base import (
     stream_structured,
 )
 from harness.writing.context import (
+    _DEFAULT_SURFACE_INSTRUCTION,
     build_deaify_edits_vars,
-    build_deaify_vars,
     build_review_vars,
     build_revise_vars,
     build_rewrite_beat_vars,
+    cast_cards_block,
     project_style_body,
 )
+from harness.writing.deslop import (
+    check_length_band,
+    expand_to_paragraphs,
+    expand_to_sentences,
+    is_flattened,
+    judge_deslop_candidate,
+    lost_anchors,
+    merge_spans,
+    render_marked_text,
+    splice_marked_edits,
+)
 from harness.writing.flavor import (
-    THRESHOLD,
     FlavorHit,
     FlavorReport,
     detect,
@@ -68,7 +79,6 @@ from harness.writing.pure import (
     ends_sentence,
     is_keep_whole,
     locate_for_target,
-    max_chars_deaify,
     max_chars_rewrite_beat,
     normalize_edges,
     normalize_issues,
@@ -545,43 +555,98 @@ def _merge_review_quotes(targets: list[FlavorHit], quotes: list[str],
     return out
 
 
+_STRUCT_INSTRUCTION = (
+    "本轮为**叙事结构局部修复**：只改写被点名的结构问题区间（如旁白说教/对白哲学化、"
+    "章末顿悟或空泛预告收尾、因果过顺无阻力）。删掉替作者总结道理的旁白，让对白回到眼前利害；"
+    "章末落在具体未决事件或动作上，不点破主题、不空喊预告。允许直接命名情绪，"
+    "禁止连续两个通用微表情/生理反应；改动必须守住区间边界，区间外一个字不动。"
+)
+
+
+def _edits_mapping(edits: object) -> dict[int, str]:
+    """结构化 edits → {1-based index: replacement}；只收合法项。"""
+    out: dict[int, str] = {}
+    for item in edits if isinstance(edits, list) else []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            idx = int(item.get("index"))
+        except (TypeError, ValueError):
+            continue
+        repl = item.get("replacement")
+        if idx >= 1 and isinstance(repl, str):
+            out[idx] = repl
+    return out
+
+
+def _preserve_note(preserve_quotes: list[str]) -> str:
+    if not preserve_quotes:
+        return ""
+    lines = "\n".join(f"· {q}" for q in preserve_quotes)
+    return f"\n【好句白名单】以下句子已写得自然、有角色味，落在区间内也请原样保留，勿顺稿改动：\n{lines}"
+
+
+async def _candidate_accepted(*, store: ProjectStore, prompts: PromptLoader,
+                              settings, best_text: str, cand_text: str,
+                              best_score: float, changed_chars: int,
+                              large_edit: bool, cast_cards: str,
+                              meter: UsageMeter | None, max_words: int | None) -> tuple[bool, float]:
+    """Spot-Fix 2.0 防自伤采纳门：事实锚点 → 句长 CV → 章长带 → 正则分 → 跨模型双盲裁判。"""
+    lost = lost_anchors(best_text, cand_text, store)
+    if lost:
+        log.info("去味候选丢失事实锚点 %s，拒收", sorted(lost)[:5])
+        return False, best_score
+    if is_flattened(best_text, cand_text):
+        log.info("去味候选句长 CV 扁平化（文风被磨平），拒收")
+        return False, best_score
+    if not check_length_band(count_words(best_text), count_words(cand_text), max_words=max_words):
+        log.info("去味候选整章字数越界（%d → %d，硬顶 %s），拒收",
+                 count_words(best_text), count_words(cand_text), max_words)
+        return False, best_score
+    new_score = detect(cand_text).score
+    if new_score > best_score + DEAIFY_SCORE_EPS:
+        log.info("去味候选分数变差（%.1f → %.1f），拒收", best_score, new_score)
+        return False, best_score
+    if settings is not None and (large_edit or changed_chars >= 80):
+        from harness.world_variation import pick_judge_config
+
+        skip = getattr(settings, "writing_provider", "") or getattr(settings, "default_provider", "")
+        if pick_judge_config(settings, exclude=skip) is not None:
+            ok = await judge_deslop_candidate(
+                settings=settings, prompts=prompts, orig_text=best_text,
+                cand_text=cand_text, cast_cards=cast_cards, large_edit=large_edit, meter=meter)
+            if not ok:
+                log.info("去味候选未通过跨模型双盲裁判，保留原稿")
+                return False, best_score
+    return True, new_score
+
+
 async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
                            prompts: PromptLoader, emit, doc: ChapterDoc,
                            report: FlavorReport,
                            flavor_quotes: list[str] | None = None,
+                           structural_quotes: list[str] | None = None,
+                           preserve_quotes: list[str] | None = None,
+                           settings=None,
                            meter: UsageMeter | None = None,
                            max_words: int | None = None) -> bool:
-    """去 AI 味两阶段收口（seed `_deaify` 1253-1345）：原地改 doc.body，返回是否改写。
+    """去 AI 味 Spot-Fix 2.0（P62-P0）：表层区间定点（≤DEAIFY_ROUNDS 轮）+ 叙事结构段界修复（≤1 轮）。
 
-    **触发 = report.serious（确定性超标且有可改写命中）**或**审核判出 ai_flavor**
-    （设计 §1.4 的**双信号**）。P3 本地实现只有前者，理由写的是「review 的 ai_flavor
-    意见在调用点数据流不可得，双信号随 P4 记忆/检索统一后恢复」——**P4 早已落地**，
-    那条理由**已失效**：`task.draft_review` 的意见**带 quote**，且就在调用点同函数内
-    （独立审核 L1）。→ 恢复双信号。
-
-    ``flavor_quotes`` = 审核判出的 ai_flavor **引文**：它们会被定位进正文、**并入定点
-    名单**（与 detect() 的命中一起改）——否则第二个信号触发了却没东西可改。
-
-    ① 定点（≤DEAIFY_ROUNDS 轮）：targets → flavor_brief → draft_deaify_edits
-    （std/0.3 结构化）→ 过长改写丢弃、从后往前 splice → 每轮 detect **择优不劣化**；
-    ② 兜底：best_score > THRESHOLD 或（serious 且定点零落地）→ draft_deaify
-    （std/0.5 流式，max_chars_deaify）；空稿/<70%/分数反升全保留上一版。
-    任何改写都使逐拍区间失效 → doc.meta 的 beat_spans 就地作废；落盘归 writing.py。
-
-    ``meter`` 可选（P5 usage 入账）：两阶段的 LLM 子调用 usage 记进计量器；None=
-    不记账，行为与从前逐字相同。
-
-    ``max_words`` 可选（N2，writing.py 传 ``length_cap(target)``）：去味采纳的章长
-    硬顶判据——定点/兜底改写若把正文吹过硬顶则拒收保留上一版（否则 ⑦ 终检
-    over_length 判死，写作+压缩+去味全白烧）；None=不判（独立调用兼容旧行为）。
+    **触发 = report.serious 或 审核/味检引文（flavor_quotes）或 结构引文（structural_quotes）**。
+    已废除 `task.draft_deaify` 整章流式重写兜底——所有改动均通过 `<<<EDIT_i>>>` 区间拼接，
+    区间外逐字节保留；候选须过共享字数预算 [-12%, +8%]（整章 88%–115% 且不超 max_words）、
+    事实锚点 Diff、句长 CV 扁平化检查；大改动/结构修复另过跨模型去名双盲 A/B 裁判。
     """
+    if settings is not None:
+        _LAST_SETTINGS[0] = settings
     draft = doc.body or ""
     if not draft.strip():
         return False
     extra_quotes = [q for q in (flavor_quotes or []) if (q or "").strip()]
-    if not report.serious and not extra_quotes:
+    struct_quotes = [q for q in (structural_quotes or []) if (q or "").strip()]
+    protected = [q.strip() for q in (preserve_quotes or []) if (q or "").strip()][:5]
+    if not report.serious and not extra_quotes and not struct_quotes:
         return False
-    # P5 T7：项目级 style skill 正文注入去味两阶段（文风只认项目级；无 skill → ""）
     style_guide = project_style_body(store)
     provider = _LAST_PROVIDER[0]
     if provider is None:
@@ -589,89 +654,91 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
     if provider is None:
         log.warning("deaify：无 provider 可用（settings/client 均未提供），跳过")
         return False
+    preserve_note = _preserve_note(protected)
+    try:
+        cast_cards = cast_cards_block(store, [c["name"] for c in store.list_characters()])
+    except Exception:  # noqa: BLE001 - 角色卡缺失不阻断去味
+        cast_cards = ""
 
     best_text, best_score = draft, report.score
     emit("draft_progress", {"seq": doc.seq, "beat": 0, "chars": len(best_text),
                             "phase": "deaify"})
+    tier, temp, mt = WRITING_ROUTING["task.draft_deaify_edits"]
 
-    # ① 定点改写：只动命中片段（seed `_flavor_targets` 的确定性命中部分
-    #   + **审核判出的 ai_flavor 引文**——设计 §1.4 的第二个信号要真的能改到东西）
+    async def _run_span_round(text: str, score: float, spans: list[tuple[int, int]],
+                              brief: str, instruction: str, *,
+                              force_large: bool) -> tuple[str, float, bool]:
+        marked = render_marked_text(text, spans)
+        prompt = prompts.render(
+            "task.draft_deaify_edits",
+            **build_deaify_edits_vars(brief, marked_text=marked, instruction=instruction,
+                                      style_guide=style_guide, store=store))
+        data, use, reason = await complete_structured(
+            llm, model=_model("task.draft_deaify_edits", provider, tier), temperature=temp,
+            max_tokens=max(mt, resolve_max_tokens(len(prompt))),
+            prompt=prompt, extract=_extract_obj)
+        if meter is not None:
+            meter.add(use)
+        if reason:
+            log.warning("定点去味调用失败（%s），保留上一版", reason)
+            return text, score, False
+        repls = _edits_mapping((data or {}).get("edits"))
+        spliced, why = splice_marked_edits(text, spans, repls)
+        if spliced is None or spliced == text:
+            log.info("定点去味未采纳（%s）", why or "无改动")
+            return text, score, False
+        changed_chars = sum(abs(len(r) - (spans[i - 1][1] - spans[i - 1][0]))
+                            for i, r in repls.items() if 1 <= i <= len(spans))
+        large = force_large or changed_chars > len(text) * 0.30
+        ok, new_score = await _candidate_accepted(
+            store=store, prompts=prompts, settings=settings, best_text=text, cand_text=spliced,
+            best_score=score, changed_chars=changed_chars, large_edit=large,
+            cast_cards=cast_cards, meter=meter, max_words=max_words)
+        if not ok:
+            return text, score, False
+        emit("draft_progress", {"seq": doc.seq, "beat": 0, "chars": len(spliced),
+                                "phase": "deaify"})
+        return spliced, new_score, True
+
+    # ① 表层定点：句界扩展 + 近距合并（≤8 区间/轮）
     targeted_changed = False
     for round_no in range(DEAIFY_ROUNDS):
         targets = detect(best_text).targets(20)
         targets = _merge_review_quotes(targets, extra_quotes, best_text)
         if not targets:
             break
+        spans = merge_spans(
+            [expand_to_sentences(best_text, h.start, h.end) for h in targets],
+            gap=40, max_spans=8)
         brief = flavor_brief(best_text, targets)
-        tier, temp, mt = WRITING_ROUTING["task.draft_deaify_edits"]
-        prompt = prompts.render("task.draft_deaify_edits",
-                                **build_deaify_edits_vars(brief, style_guide=style_guide,
-                                                          store=store))
-        data, use, reason = await complete_structured(
-            llm, model=_model("task.draft_deaify_edits", provider, tier), temperature=temp,
-            max_tokens=max(mt, resolve_max_tokens(len(prompt))),  # P46 纪律：思考与正文同吃预算
-            prompt=prompt, extract=_extract_obj)
-        if meter is not None:
-            meter.add(use)   # usage 入账
-        if reason:
-            log.warning("定点去味第 %d 轮调用失败，保留上一版", round_no + 1)
+        new_text, new_score, changed = await _run_span_round(
+            best_text, best_score, spans, brief,
+            _DEFAULT_SURFACE_INSTRUCTION + preserve_note, force_large=False)
+        if not changed:
             break
-        edits = (data or {}).get("edits")
-        tuples = _edit_tuples(targets, edits if isinstance(edits, list) else [])
-        if not tuples:
-            break  # 全被丢弃 = 零落地，交给兜底
-        spliced = _splice_edits(best_text, tuples)
-        if spliced == best_text:
-            break  # 全被回滚/跳过 = 零落地，交给兜底
-        if max_words is not None and count_words(spliced) > max_words:
-            log.info("定点去味第 %d 轮会把正文吹过章长硬顶（%d > %d 字），保留上一版",
-                     round_no + 1, count_words(spliced), max_words)
-            break
-        after = detect(spliced)
-        if after.score > best_score + DEAIFY_SCORE_EPS:   # 容差：语义修复的确定性微噪声不团灭
-            log.info("定点去味第 %d 轮分数变差（%.1f → %.1f），保留上一版",
-                     round_no + 1, best_score, after.score)
-            break
-        best_text, best_score = spliced, after.score
+        best_text, best_score = new_text, new_score
         targeted_changed = True
-        emit("draft_progress", {"seq": doc.seq, "beat": 0, "chars": len(best_text),
-                                "phase": "deaify"})
 
-    # ② 兜底：仍超标，或**报味但定点没能落地**（此时只能整章来）
-    if best_score > THRESHOLD or (report.serious and not targeted_changed):
-        hits = detect(best_text)
-        tier, temp, mt = WRITING_ROUTING["task.draft_deaify"]
-        prompt = prompts.render("task.draft_deaify",
-                                **build_deaify_vars(hits, best_text, style_guide=style_guide,
-                                                    store=store))
-        text, use, reason = await stream_collected(
-            llm, model=_model("task.draft_deaify", provider, tier), temperature=temp,
-            max_tokens=max(mt, resolve_max_tokens(len(prompt))),  # P46 纪律：思考与正文同吃预算
-            system=_system(prompts), prompt=prompt,
-            max_chars=max_chars_deaify(len(best_text)))
-        if meter is not None:
-            meter.add(use)   # usage 入账
-        if reason:
-            log.warning("整章去味调用失败，保留上一版")
-        elif not text.strip():
-            log.warning("整章去味返回空稿，保留上一版")
-        elif not is_keep_whole(text, best_text):
-            log.warning("整章去味稿疑似被截断（%d 字 < 上一版 %d 字的 70%%），保留上一版",
-                        len(text), len(best_text))
-        elif max_words is not None and count_words(text) > max_words:
-            # N2：分数更优也不能把正文吹过章长硬顶——否则 ⑦ 终检 over_length 判死
-            log.warning("整章去味稿超章长硬顶（%d > %d 字），保留上一版",
-                        count_words(text), max_words)
-        else:
-            new_score = detect(text).score   # 一次求值复用（判劣化与采纳同一份）
-            if new_score > best_score:
-                log.info("整章去味分数变差（%.1f → %.1f），保留上一版",
-                         best_score, new_score)
-            else:
-                # 整章重写 ⇒ 原来的拍区间作废（正文已不是逐拍拼出来的那版）
-                best_text, best_score = text, new_score
-                emit("draft_progress", {"seq": doc.seq, "beat": 0,
-                                        "chars": len(best_text), "phase": "deaify"})
+    # ② 叙事结构修复：段界扩展（≤2 区间，贴近章末时覆盖结尾段块），强制大改双盲复评
+    if struct_quotes or (report.serious and not targeted_changed):
+        hits = _merge_review_quotes([], struct_quotes, best_text)
+        if not hits and not struct_quotes:
+            hits = detect(best_text).targets(8)
+        raw_spans = [expand_to_paragraphs(best_text, h.start, h.end) for h in hits[:2]]
+        spans = []
+        for s, e in raw_spans:
+            if e >= len(best_text) - 400 and s > 0:
+                prev_nl = best_text.rfind("\n", 0, max(0, s - 1))
+                s = prev_nl + 1 if prev_nl >= 0 else 0
+            spans.append((s, e))
+        spans = merge_spans(spans, gap=0, max_spans=2)
+        if spans:
+            brief = "\n".join(
+                f"{i}. 【叙事结构】{best_text[s:e][:120]}\n   处理：{_STRUCT_INSTRUCTION}"
+                for i, (s, e) in enumerate(spans, 1))
+            best_text, best_score, _ = await _run_span_round(
+                best_text, best_score, spans, brief,
+                _STRUCT_INSTRUCTION + preserve_note, force_large=True)
 
     if best_text != draft:
         doc.body = best_text

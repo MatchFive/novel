@@ -40,7 +40,7 @@ from harness.run.approval import ApprovalCancelled, ApprovalUI, ask_ui_async
 from harness.run.issues import Issue, IssuesStore
 from harness.store.frontmatter import FileFormatError, split_document
 from harness.store.project import ChapterDoc, ProjectStore
-from harness.text import locate_quote
+from harness.text import locate_quote, quote_defect
 from harness.tools.modify import _unified_diff
 from harness.writing.pure import WRITING_ROUTING, resolve_task_model
 
@@ -264,34 +264,6 @@ def _rewrite_spans_in_place(store: ProjectStore, doc: ChapterDoc,
 
 
 #: 引号缺陷检查（B24）：自动补丁不得引入叠引号或破坏原本配对的中文双引号
-_DOUBLED_QUOTES = ("““", "””", "「「", "」」", "『『", "』』", "“「", "「“")
-
-
-def _quote_defect(orig_body: str, new_body: str, replacement: str) -> str | None:
-    """replacement / new_body 的确定性引号校验；无缺陷返回 None。"""
-    del replacement
-    for pat in _DOUBLED_QUOTES:
-        if new_body.count(pat) > orig_body.count(pat):
-            return f"补丁引入叠引号 {pat!r}"
-    for left, right in (("“", "”"), ("「", "」")):
-        if orig_body.count(left) != orig_body.count(right):
-            continue    # 原章本就未配对的不因本次补丁额外卡死
-        if new_body.count(left) != new_body.count(right):
-            return f"补丁导致引号 {left}{right} 数量不配对"
-        depth = 0
-        for ch in new_body:
-            if ch == left:
-                depth += 1
-                # 中文嵌套引语用单引号‘’，双引号深度 >1 即整段外包引号混入多人对白（B29）
-                if depth > 1:
-                    return f"补丁导致引号 {left}{right} 嵌套过深（疑似整段外包引号）"
-            elif ch == right:
-                depth -= 1
-                if depth < 0:
-                    return f"补丁导致引号 {left}{right} 闭合顺序错乱"
-    return None
-
-
 async def fix_issue(*, store: ProjectStore, mem, llm, prompts: PromptLoader, settings,
                     issue: Issue, emit=None, ui: ApprovalUI | None = None,
                     confirm: bool = True) -> str:
@@ -340,7 +312,7 @@ async def fix_issue(*, store: ProjectStore, mem, llm, prompts: PromptLoader, set
     new_body = doc.body[:start] + replacement + doc.body[end:]
     if new_body == doc.body:
         return "修复无变化：替换文本与原文一致，issue 保持 pending"
-    defect = _quote_defect(doc.body, new_body, replacement)
+    defect = quote_defect(doc.body, new_body, replacement)
     if defect is not None:
         log.warning("定点修复拒绝写盘（%s）：issue=%s", defect, issue.id)
         return f"补丁校验未通过（{defect}），拒绝写盘，issue 保持 pending"

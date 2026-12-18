@@ -477,8 +477,8 @@ async def test_blocking_revise_and_deaify_snapshot_reflects_final(store, make_ll
             which = state["draft_stream"]
             state["draft_stream"] += 1
             return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
-        if "【被点名的片段】" in prompt:                     # deaify 定点：12 条全落地
-            edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
+        if "<<<EDIT_1>>>" in prompt:                     # Spot-Fix 2.0：合并区间替换
+            edits = [{"index": 1, "replacement": "天光大亮。" * 12 + "他抬头看了一眼天色，把火把凑近了些，沿着山道继续往前走，风从北坡吹下来，远处传来几声犬吠，天色也彻底放晴了。"}]
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
@@ -744,8 +744,8 @@ async def test_memory_extract_reruns_after_revise_and_deaify(store, make_llm):
             which = state["draft"]
             state["draft"] += 1
             return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
-        if "【被点名的片段】" in prompt:                     # deaify 定点：12 条全落地
-            edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
+        if "<<<EDIT_1>>>" in prompt:                     # Spot-Fix 2.0：189 字合并大区间替换
+            edits = [{"index": 1, "replacement": "天光大亮。" * 12 + "他抬头看了一眼天色，把火把凑近了些，沿着山道继续往前走，风从北坡吹下来，远处传来几声犬吠，天色也彻底放晴了。脚下的碎石咯吱作响，他放慢脚步，侧耳听了听林子里的动静。他抬头看了看天色，把火把换到左手，山道在这里拐了个弯，前面是一片茂密的竹林。"}]
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
@@ -1193,8 +1193,8 @@ async def test_write_plot_usage_includes_revise_and_deaify(store, make_llm):
             which = state["draft"]
             state["draft"] += 1
             return {"chunks": [beat1 if which == 0 else beat2], "usage": U(5, 10)}
-        if "【被点名的片段】" in prompt:                     # deaify 定点：12 条全落地
-            edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
+        if "<<<EDIT_1>>>" in prompt:                     # Spot-Fix 2.0：合并区间替换
+            edits = [{"index": 1, "replacement": "天光大亮。" * 12 + "他抬头看了一眼天色，把火把凑近了些，沿着山道继续往前走，风从北坡吹下来，远处传来几声犬吠，天色也彻底放晴了。"}]
             return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
         if "【资源目录（可挑选的内容）】" in prompt:
             return SELECT_OK, U(1, 2)
@@ -1250,8 +1250,8 @@ async def test_write_plot_observation_unchanged(store, make_llm):
                 which = state["draft"]
                 state["draft"] += 1
                 return {"chunks": drafts[which % len(drafts)], "usage": U(5, 10)}
-            if "【被点名的片段】" in prompt:               # deaify 定点：12 条全落地
-                edits = [{"index": i, "replacement": "天光大亮。"} for i in range(1, 13)]
+            if "<<<EDIT_1>>>" in prompt:               # Spot-Fix 2.0：合并区间替换
+                edits = [{"index": 1, "replacement": "天光大亮。" * 12 + "他抬头看了一眼天色，把火把凑近了些，沿着山道继续往前走，风从北坡吹下来，远处传来几声犬吠，天色也彻底放晴了。"}]
                 return json.dumps({"edits": edits}, ensure_ascii=False), U(2, 3)
             if "【资源目录（可挑选的内容）】" in prompt:
                 return SELECT_OK, U(1, 2)
@@ -1599,7 +1599,7 @@ async def test_flavor_scan_quotes_reach_deaify(store, make_llm):
             return (json.dumps({"issues": [{"quote": "嘴唇抿成一条线",
                                             "reason": "微表情陈词"}]},
                                ensure_ascii=False), U(3, 4))
-        if "【被点名的片段】" in prompt:                       # task.draft_deaify_edits
+        if "<<<EDIT_1>>>" in prompt:                       # task.draft_deaify_edits
             state["deaify_prompt"] = prompt
             return json.dumps({"edits": []}, ensure_ascii=False), U(3, 4)
         if "你是小说记忆整理员" in prompt:
