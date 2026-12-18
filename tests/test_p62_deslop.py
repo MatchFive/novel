@@ -288,7 +288,7 @@ from tools.test_base import _sse_body
 
 from harness.store.project import ChapterDoc
 from harness.writing import revise as revise_mod
-from harness.writing.flavor import detect
+from harness.writing.flavor import FlavorHit, detect
 
 
 def _chapter_doc(body: str) -> ChapterDoc:
@@ -454,4 +454,60 @@ async def test_write_plot_routes_structure_kind_to_structural_quotes(tmp_path, m
     assert captured["settings"].writing_provider == "deepseek"
 
 
+def test_extract_fact_anchors_splits_scalar_aliases(tmp_path):
+    """复审 Important #2：角色卡 aliases 写成标量「陆郎、沉舟兄」时也按分隔符拆开计入锚点。"""
+    info = create_project(tmp_path, "别名书")
+    store = ProjectStore(info.path)
+    store.upsert_character({"name": "陆沉舟", "role_type": "protagonist",
+                            "aliases": "陆郎、沉舟兄"})
+    orig = "陆郎站在门口，沉舟兄没有回头。"
+    anchors = deslop.extract_fact_anchors(orig, store)
+    assert {"陆郎", "沉舟兄"} <= anchors
+    assert "陆郎、沉舟兄" not in anchors
 
+
+def test_surface_brief_numbers_match_edit_spans():
+    """复审 Important #3：多个命中合并进同一 EDIT 区间时，清单编号仍与 EDIT_i 一一对应。"""
+    text = ("他推开门，看见桌上放着一封信，心里先咯噔了一下。"
+            + "窗外的雨声绵绵不绝，像是在替他叹气。" * 4
+            + "他抿了抿唇，深吸一口气，缓缓走上前。")
+    t1 = deslop.expand_to_sentences(text, 0, 5)
+    t2 = deslop.expand_to_sentences(text, 8, 13)
+    t3 = deslop.expand_to_sentences(text, len(text) - 18, len(text) - 5)
+    spans = deslop.merge_spans([t1, t2, t3], gap=40, max_spans=8)
+    assert len(spans) == 2  # 前两条命中合并为一个区间
+    targets = [
+        FlavorHit(rule="陈词", weight=1.0, quote=text[t1[0]:t1[1]], analysis="套路",
+                  fix="换具体动作", score_only=False, start=t1[0], end=t1[1]),
+        FlavorHit(rule="拟人", weight=1.0, quote=text[t2[0]:t2[1]], analysis="套路",
+                  fix="删", score_only=False, start=t2[0], end=t2[1]),
+        FlavorHit(rule="微表情", weight=1.0, quote=text[t3[0]:t3[1]], analysis="套路",
+                  fix="换", score_only=False, start=t3[0], end=t3[1]),
+    ]
+    brief = revise_mod._span_brief(text, spans, targets)
+    heads = [line for line in brief.splitlines() if line[:3] in ("1. ", "2. ", "3. ")]
+    assert len(heads) == 2
+    assert heads[0].startswith("1. ")
+    lines = brief.splitlines()
+    assert "陈词" in heads[0] and "拟人" in lines[lines.index(heads[0]) + 1]
+    assert heads[1].startswith("2. ") and "微表情" in heads[1]
+
+
+async def test_judge_client_registers_provider_routes(tmp_path, monkeypatch):
+    """实测 Important #4：judge 自建 OpenAICompatClient 必须把评审 provider 模型注册进路由表，
+    否则生产环境（无共享 http_client）_client_for 会因空路由表抛 LLMError。"""
+    home = tmp_path / "home"
+    (home / ".harness" / "prompts").mkdir(parents=True)
+    captured = {}
+    real_cls = OpenAICompatClient
+
+    def spy_client(cfg, **kw):
+        client = real_cls(cfg, **kw)
+        captured["routes"] = set(client._routes)
+        return client
+
+    monkeypatch.setattr(deslop, "OpenAICompatClient", spy_client)
+    await deslop.judge_deslop_candidate(
+        settings=_judge_settings(), prompts=PromptLoader(home_dir=home),
+        orig_text="他推开门，看见桌上放着一封信。", cand_text="他推开门，桌上躺着一封信。")
+    assert {"mm-lite", "mm-std", "mm-pro"} <= captured["routes"]

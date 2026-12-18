@@ -12,9 +12,11 @@
 length_over 在压且正文严格变短时同数也收）、硬顶 MAX_REVISE，全程 best 跟踪（返回问题
 最少的那一版）。
 
-`deaify_if_needed`：定点去味（≤DEAIFY_ROUNDS 轮，`report.targets(20)` → `flavor_brief`
-→ draft_deaify_edits，>1.8×+40 的过长改写丢弃，逐轮 `detect` 择优不劣化）→ 整章润色兜底
-（仍超标或定点零落地时 draft_deaify 流式，空稿/<70%/分数反升全保留原版）。
+`deaify_if_needed`：Spot-Fix 2.0 区间定点去味（≤DEAIFY_ROUNDS 轮，`report.targets(20)` +
+味检/审核引文 → 句界扩展合并 → `<<<EDIT_i>>>` 标记区间 → draft_deaify_edits，区间外逐字节
+保留，区间合计 [-12%, +8%] 预算，事实锚点/句长 CV/整章 88%–115% 防自伤护栏，大改/结构修复
+过跨模型双盲 A/B 裁判）；`structural_quotes` 非空或仍 serious 且定点未落地时追加 ≤1 轮段界
+叙事结构修复（已废除整章流式重写兜底）。
 
 持久化归 writing.py：本模块只改内存中的 body/spans/doc.meta，**绝不落盘**；LLM 调用失败
 → 该轮放弃、保留本轮前正文（reason 绝不穿透到观测层——revise 不拼观测）。
@@ -579,6 +581,18 @@ def _edits_mapping(edits: object) -> dict[int, str]:
     return out
 
 
+def _span_brief(text: str, spans: list[tuple[int, int]], targets: list[FlavorHit]) -> str:
+    """按 EDIT 区间编号汇总命中目标——多个命中合并进同一区间时，清单编号仍与 `EDIT_i` 一一对应。"""
+    blocks: list[str] = []
+    for i, (s, e) in enumerate(spans, 1):
+        inside = [h for h in targets if h.start < e and h.end > s]
+        if not inside:
+            continue
+        items = [line.split(". ", 1)[-1] for line in flavor_brief(text, inside).splitlines()]
+        blocks.append(f"{i}. " + "\n   · ".join(items))
+    return "\n".join(blocks)
+
+
 def _preserve_note(preserve_quotes: list[str]) -> str:
     if not preserve_quotes:
         return ""
@@ -618,6 +632,8 @@ async def _candidate_accepted(*, store: ProjectStore, prompts: PromptLoader,
             if not ok:
                 log.info("去味候选未通过跨模型双盲裁判，保留原稿")
                 return False, best_score
+        else:
+            log.warning("无可用异构评审 provider（排除 %s），跳过双盲裁判，仅按确定性护栏采纳", skip)
     return True, new_score
 
 
@@ -710,7 +726,7 @@ async def deaify_if_needed(*, store: ProjectStore, llm: OpenAICompatClient,
         spans = merge_spans(
             [expand_to_sentences(best_text, h.start, h.end) for h in targets],
             gap=40, max_spans=8)
-        brief = flavor_brief(best_text, targets)
+        brief = _span_brief(best_text, spans, targets)
         new_text, new_score, changed = await _run_span_round(
             best_text, best_score, spans, brief,
             _DEFAULT_SURFACE_INSTRUCTION + preserve_note, force_large=False)

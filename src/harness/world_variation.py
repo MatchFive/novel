@@ -402,7 +402,7 @@ async def resolve_variation(*, store: ProjectStore, settings: Settings,
         cfg = pick_judge_config(settings)
         if cfg is not None:
             from harness.llm.client import OpenAICompatClient
-            built = OpenAICompatClient(cfg)
+            built = OpenAICompatClient(cfg, extra_providers=[cfg])
             judge = built
     try:
         picks = await _draft_and_judge(store=store, settings=settings, llm=llm,

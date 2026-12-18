@@ -248,9 +248,10 @@ def extract_fact_anchors(text: str, store: ProjectStore | None = None) -> set[st
             if len(name) >= 2 and name in (text or ""):
                 anchors.add(name)
             for alias in card.get("aliases") or []:
-                alias = str(alias).strip()
-                if len(alias) >= 2 and alias in (text or ""):
-                    anchors.add(alias)
+                for piece in _ALIAS_SPLIT.split(str(alias)):
+                    piece = piece.strip()
+                    if len(piece) >= 2 and piece in (text or ""):
+                        anchors.add(piece)
     return anchors
 
 
@@ -326,7 +327,7 @@ async def judge_deslop_candidate(*, settings: Settings, prompts: PromptLoader,
         return False
     client = None
     try:
-        client = OpenAICompatClient(cfg)
+        client = OpenAICompatClient(cfg, extra_providers=[cfg])
         cand_first = bool(secrets.randbelow(2))
         passes = 2 if large_edit else 1
         for p in range(passes):
