@@ -857,15 +857,24 @@ def build_deaify_vars(flavor_hits, draft: str, *, style_guide: str = "",
     }
 
 
-def build_deaify_edits_vars(targets_brief: str, *, style_guide: str = "",
-                            store: ProjectStore | None = None) -> dict:
-    """task.draft_deaify_edits 变量组装：定点目标清单(flavor_brief 产物) + 风格指南。
+_DEFAULT_SURFACE_INSTRUCTION = (
+    "本轮为**表层去味定点修复**：只改被点名的套路片段，删掉总结升华/复述台词的旁白，"
+    "拆开机械排比与否定对仗；允许直接命名情绪，禁止连续两个通用微表情/生理反应。"
+)
 
-    ``style_guide`` 为可选关键字——不传时行为与从前逐字相同（空串）。
-    P57：``store`` 给了 → style_sample 取项目级样本文件；缺省 None → ""（现状）。
+
+def build_deaify_edits_vars(targets_brief: str, *, marked_text: str = "",
+                            instruction: str = "", style_guide: str = "",
+                            store: ProjectStore | None = None) -> dict:
+    """task.draft_deaify_edits 变量组装：定点目标清单 + 标记正文 + 编辑指令 + 风格指南。
+
+    P62-P0：``marked_text`` 为带 ``<<<EDIT_i>>>…<<<END_i>>>`` 的完整正文（区间外受保护）；
+    ``instruction`` 为空时填默认表层定点指令。旧两参调用行为兼容（多出的键为空/默认值）。
     """
     return {
         "style_guide": style_guide or "",
         "style_sample": project_style_sample(store) if store is not None else "",
         "targets": targets_brief or "",
+        "marked_text": marked_text or "",
+        "instruction": (instruction or "").strip() or _DEFAULT_SURFACE_INSTRUCTION,
     }

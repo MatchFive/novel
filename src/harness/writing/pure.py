@@ -475,6 +475,8 @@ WRITING_ROUTING: dict[str, tuple[str, float, int]] = {
     "task.draft_deaify": ("standard", 0.5, 8192),
     "task.draft_deaify_edits": ("standard", 0.3, 4096),
     "task.draft_flavor_scan": ("standard", 0.2, 4096),
+    # P62-P0：去名双盲裁判（须由异构 provider 执行，绝不入 WRITING_PROVIDER_TASKS）
+    "task.deslop_judge": ("standard", 0.1, 4096),
     "task.memory_extract": ("standard", 0.3, 4096),
     "task.digest_compress": ("lite", 0.3, 2048),
     "task.consistency_audit": ("standard", 0.2, 4096),

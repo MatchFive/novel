@@ -22,6 +22,7 @@ PROMPT_KEYS = (
     "task.draft_rewrite_beat",
     "task.draft_deaify",
     "task.draft_deaify_edits",
+    "task.deslop_judge",
 )
 
 # Task 5 组装契约（brief「变量契约」节，与 prompts.json 实际 {{}} 集合逐一相等）
@@ -43,7 +44,8 @@ VAR_CONTRACT = {
     },
     "task.draft_rewrite_beat": {"outline", "prev_text", "beat_text", "next_text", "issues"},
     "task.draft_deaify": {"style_guide", "style_sample", "flavor_hits", "draft"},
-    "task.draft_deaify_edits": {"style_guide", "style_sample", "targets"},
+    "task.draft_deaify_edits": {"style_guide", "style_sample", "targets", "marked_text", "instruction"},
+    "task.deslop_judge": {"cast_cards", "text_a", "text_b"},
 }
 
 # 路由表钉死（brief 表；key → (tier 属性名, temperature, max_tokens)）
@@ -55,6 +57,7 @@ EXPECTED_ROUTING = {
     "task.draft_rewrite_beat": ("standard", 0.6, 4096),
     "task.draft_deaify": ("standard", 0.5, 8192),
     "task.draft_deaify_edits": ("standard", 0.3, 4096),
+    "task.deslop_judge": ("standard", 0.1, 4096),
 }
 
 # 路由注释头（文件第一行逐字，惯例同 P2 task.plot_units.md）
@@ -66,6 +69,7 @@ ROUTING_HEADER = {
     "task.draft_rewrite_beat": "<!-- tier: standard | temperature: 0.6 | max_tokens: 4096 -->",
     "task.draft_deaify": "<!-- tier: standard | temperature: 0.5 | max_tokens: 8192 -->",
     "task.draft_deaify_edits": "<!-- tier: standard | temperature: 0.3 | max_tokens: 4096 -->",
+    "task.deslop_judge": "<!-- tier: standard | temperature: 0.1 | max_tokens: 4096 -->",
 }
 
 _VAR_RE = re.compile(r"\{\{(\w+)\}\}")
